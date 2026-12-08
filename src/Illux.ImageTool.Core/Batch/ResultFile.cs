@@ -18,8 +18,27 @@ public static class ResultFile
     public static string NameFor(string inputPath) => Path.GetFileNameWithoutExtension(inputPath) + Suffix;
 
     /// <summary>
+    /// Removes the result file of <paramref name="inputPath"/> from <paramref name="outputFolder"/> if there is one, best
+    /// effort, so a run stopped in the middle of the file leaves no status rather than an old one (possibly
+    /// <c>READY</c>). A link of that name is removed itself, never what it points to; a folder of that name is left.
+    /// </summary>
+    public static void Remove(string outputFolder, string inputPath)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(outputFolder);
+        ArgumentException.ThrowIfNullOrEmpty(inputPath);
+        DeleteQuietly(Path.Combine(outputFolder, NameFor(inputPath)));
+    }
+
+    /// <summary>
+    /// The temporary name the result file is written under: <c>.illux-tmp-&lt;guid&gt;.tmp</c>, never <c>.xml</c>, so a run
+    /// stopped while writing leaves nothing AE would take for a result file.
+    /// </summary>
+    internal static string TemporaryName() => FileProcessor.TempPrefix + Guid.NewGuid().ToString("N") + ".tmp";
+
+    /// <summary>
     /// Writes the result file to a temporary name in <paramref name="outputFolder"/> and moves it into place, replacing
-    /// an existing one (AE re-runs). Throws when it cannot be written; no temporary file is left behind.
+    /// an existing one (AE re-runs). Throws when it cannot be written; no temporary file is left behind, and an existing
+    /// result file is removed too (best effort, as <see cref="Remove"/>), so an old status is never read in its place.
     /// </summary>
     /// <param name="ordered">The ordered page size, or null without <c>width</c>/<c>height</c>.</param>
     public static void Write(string outputFolder, FileResult result, PageSize? ordered)
@@ -28,7 +47,7 @@ public static class ResultFile
         ArgumentNullException.ThrowIfNull(result);
 
         var target = Path.Combine(outputFolder, NameFor(result.Input));
-        var temp = Path.Combine(outputFolder, FileProcessor.TempPrefix + Guid.NewGuid().ToString("N") + ".xml");
+        var temp = Path.Combine(outputFolder, TemporaryName());
         try
         {
             using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -50,9 +69,24 @@ public static class ResultFile
         }
         catch
         {
-            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            DeleteQuietly(temp);
+            DeleteQuietly(target);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Deletes the file or link at <paramref name="path"/> if there is one; never follows a link (a link is removed
+    /// itself), leaves a folder, ignores failures.
+    /// </summary>
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path) || LinkGuard.IsLink(path)) File.Delete(path);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static readonly XmlWriterSettings Settings = new()

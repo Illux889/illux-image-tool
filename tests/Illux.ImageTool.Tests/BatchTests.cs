@@ -380,6 +380,57 @@ public sealed class BatchTests : IDisposable
         Assert.Equal(["a.jpg"], Directory.GetFileSystemEntries(Path.Combine(_dir, "in")).Select(p => Path.GetFileName(p)!).ToArray());
     }
 
+    /// <summary>The inputs, cancelling <paramref name="stop"/> just before the second one is handed out.</summary>
+    private sealed class StopsBeforeSecond(IReadOnlyList<string> inputs, CancellationTokenSource stop) : IReadOnlyList<string>
+    {
+        public string this[int index] => inputs[index];
+
+        public int Count => inputs.Count;
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            for (var i = 0; i < inputs.Count; i++)
+            {
+                if (i == 1) stop.Cancel();
+                yield return inputs[i];
+            }
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private void OldResult(string baseName) =>
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(Out).FullName, baseName + ".result.xml"),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<result>\n  <status>READY</status>\n</result>\n");
+
+    [Fact]
+    public async Task Batch_WriteResult_RunStoppedMidFile_LeavesNoOldResult()
+    {
+        // A result file from an earlier run is removed before the file is processed: a run stopped in the middle of the
+        // file leaves no status for it rather than the old one.
+        OldResult("b");
+        using var stop = new CancellationTokenSource();
+        var inputs = new StopsBeforeSecond([Jpeg("a.jpg", ppi: 300), Jpeg("b.jpg", ppi: 300)], stop);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            BatchRunner.RunAsync(inputs, Out, WithResult(), new StringWriter(), stop.Token));
+
+        Assert.Equal(["a.jpg", "a.result.xml"], OutNames());
+        Assert.Equal("READY", ResultOf("a").Element("status")!.Value);
+    }
+
+    [Fact]
+    public async Task Batch_WithoutResult_OldResultFileUntouched()
+    {
+        OldResult("a");
+        var before = File.ReadAllBytes(Path.Combine(Out, "a.result.xml"));
+
+        await Run([Jpeg("a.jpg", ppi: 300)], Out, new StringWriter());
+
+        Assert.Equal(["a.jpg", "a.result.xml"], OutNames());
+        Assert.Equal(before, File.ReadAllBytes(Path.Combine(Out, "a.result.xml")));
+    }
+
     [Fact]
     public async Task Batch_WriteResult_SameBaseName_SecondIsError_FirstResultKept()
     {

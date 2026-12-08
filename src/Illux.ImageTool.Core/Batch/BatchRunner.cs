@@ -35,16 +35,22 @@ public static class BatchRunner
             var claimedResults = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var input in inputs)
             {
-                ct.ThrowIfCancellationRequested();
-                if (options.WriteResult && !claimedResults.Add(ResultFile.NameFor(input)))
+                if (options.WriteResult)
                 {
-                    // Its result file would replace the other file's: refused, and nothing is written for it.
-                    var clash = new FileResult(input, Status.Error,
-                        [$"result file name '{ResultFile.NameFor(input)}' is already used by another file in this batch"], []);
-                    log.WriteLine(Line(clash, options.WriteResult));
-                    worst = worst.Worst(clash.Status);
-                    continue;
+                    if (!claimedResults.Add(ResultFile.NameFor(input)))
+                    {
+                        // Its result file would replace the other file's: refused, and nothing is written for it.
+                        var clash = new FileResult(input, Status.Error,
+                            [$"result file name '{ResultFile.NameFor(input)}' is already used by another file in this batch"], []);
+                        log.WriteLine(Line(clash, options.WriteResult));
+                        worst = worst.Worst(clash.Status);
+                        continue;
+                    }
+                    // A result file from an earlier run goes first: a run stopped in the middle of this file then leaves
+                    // no status for it rather than the old one.
+                    if (folderError is null) ResultFile.Remove(outputFolder, input);
                 }
+                ct.ThrowIfCancellationRequested();
 
                 var result = folderError is null
                     ? await FileProcessor.ProcessAsync(input, outputFolder, options, NamePolicy.Overwrite, claimed, ct).ConfigureAwait(false)

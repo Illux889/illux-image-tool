@@ -138,6 +138,60 @@ public sealed class ResultFileTests : IDisposable
         Assert.Equal(["a.result.xml"], Directory.GetFileSystemEntries(_dir).Select(p => Path.GetFileName(p)!).ToArray());
     }
 
+    private const string OldReady = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<result>\n  <status>READY</status>\n</result>\n";
+
+    [Fact]
+    public void ResultFile_CannotWrite_OldResultRemoved()
+    {
+        // A lone surrogate (possible in a file name) cannot be written as XML: the write fails before the move, and the
+        // result file of an earlier run must not stay to be read in its place.
+        File.WriteAllText(Path.Combine(_dir, "a.result.xml"), OldReady);
+
+        Assert.ThrowsAny<ArgumentException>(() =>
+            ResultFile.Write(_dir, new FileResult("a.jpg", Status.Error, ["bad \uD800 name"], []), null));
+
+        Assert.Empty(Directory.GetFileSystemEntries(_dir));
+    }
+
+    [FactWhenFileSymlinksWork]
+    public void ResultFile_TargetIsALink_Throws_LinkRemoved_TargetUntouched()
+    {
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_dir, "elsewhere")).FullName;
+        var precious = Path.Combine(elsewhere, "precious.xml");
+        File.WriteAllText(precious, OldReady);
+        var output = Directory.CreateDirectory(Path.Combine(_dir, "out")).FullName;
+        File.CreateSymbolicLink(Path.Combine(output, "a.result.xml"), precious);
+
+        Assert.Throws<IOException>(() => ResultFile.Write(output, new FileResult("a.jpg", Status.Ok, [], []), null));
+
+        Assert.Empty(Directory.GetFileSystemEntries(output)); // the link itself is gone: no old status to read
+        Assert.Equal(OldReady, File.ReadAllText(precious));
+    }
+
+    [Fact]
+    public void ResultFile_Remove_DeletesOnlyThatResultFile()
+    {
+        File.WriteAllText(Path.Combine(_dir, "a.result.xml"), OldReady);
+        File.WriteAllText(Path.Combine(_dir, "b.result.xml"), OldReady);
+        Directory.CreateDirectory(Path.Combine(_dir, "c.result.xml"));
+
+        ResultFile.Remove(_dir, Path.Combine("in", "a.jpg"));
+        ResultFile.Remove(_dir, "c.tif"); // a folder of that name is left (and the write will fail on it)
+        ResultFile.Remove(_dir, "d.jpg"); // none there
+
+        Assert.Equal(["b.result.xml", "c.result.xml"], Directory.GetFileSystemEntries(_dir).Select(p => Path.GetFileName(p)!).Order().ToArray());
+    }
+
+    [Fact]
+    public void ResultFile_TemporaryName_EndsInTmp()
+    {
+        // A run stopped while writing leaves no stray ".xml" for AE to pick up.
+        var name = ResultFile.TemporaryName();
+        Assert.StartsWith(".illux-tmp-", name);
+        Assert.EndsWith(".tmp", name);
+        Assert.NotEqual(name, ResultFile.TemporaryName());
+    }
+
     [Fact]
     public void ResultFile_CannotMove_Throws_TempFileRemoved()
     {
