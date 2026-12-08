@@ -52,6 +52,41 @@ public sealed class TempFolderTests : IDisposable
         Assert.Null(TempFolder.WhyNotOurs(new DirectoryInfo(temp)));
     }
 
+    [WindowsTheory]
+    [InlineData(@"\\server\share\Out\.illux-tmp-1")]
+    [InlineData(@"\\?\UNC\server\share\Out\.illux-tmp-1")]
+    [InlineData(@"\\.\UNC\server\share\Out\.illux-tmp-1")]
+    [SupportedOSPlatform("windows")]
+    public void IsOnNetwork_UncPath_IsTrue(string path) => Assert.True(TempFolder.IsOnNetwork(path));
+
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public void IsOnNetwork_LocalFolder_IsFalse()
+    {
+        Assert.False(TempFolder.IsOnNetwork(Path.Combine(Out, "x")));
+        Assert.False(TempFolder.IsOnNetwork(@"\\?\" + Path.Combine(Out, "x")));
+    }
+
+    /// <summary>
+    /// On a file server the running account can be known under another identity (a local account on the Script Runner
+    /// machine, for example), so a folder that only "this account" may change locked the tool out of its own folder
+    /// ("Access to the path '...\.illux-tmp-...\file.pdf' is denied" in an AE output folder on \\server\share).
+    /// </summary>
+    [WindowsFact]
+    [SupportedOSPlatform("windows")]
+    public void Create_OnANetworkShare_KeepsTheOutputFolderPermissions()
+    {
+        Directory.CreateDirectory(Out);
+        var share = @"\\localhost\" + Out[0] + "$" + Out[2..];
+        if (!Directory.Exists(share)) return; // the administrative share is not reachable on this machine
+        var temp = Path.Combine(share, FileProcessor.TempPrefix + Guid.NewGuid().ToString("N"));
+
+        TempFolder.Create(temp);
+
+        Assert.False(new DirectoryInfo(temp).GetAccessControl().AreAccessRulesProtected);
+        File.WriteAllText(Path.Combine(temp, "a.txt"), "x");
+    }
+
     [WindowsFact]
     [SupportedOSPlatform("windows")]
     public void WhyNotOurs_OrdinaryFolder_IsNotOurs()

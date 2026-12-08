@@ -35,9 +35,9 @@ internal static class TempFolder
         | FileSystemRights.TakeOwnership | GenericWrite | GenericAll;
 
     /// <summary>
-    /// Windows: creates the folder with the protected ACL. When that is not possible (for example the output folder's
-    /// permissions cannot be read on some network drives) it is created as an ordinary folder, which the watcher then
-    /// never removes. macOS: creates it with mode 0700.
+    /// Windows: creates the folder with the protected ACL. On a network share, or when that is not possible (for example
+    /// the output folder's permissions cannot be read), it is created as an ordinary folder, which the watcher then never
+    /// removes. macOS: creates it with mode 0700.
     /// </summary>
     public static void Create(string path)
     {
@@ -62,6 +62,14 @@ internal static class TempFolder
     {
         var outputFolder = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(outputFolder);
+        // On a file server this account can be known under another identity (a local account of the Script Runner
+        // machine, for example), so a folder only "this account" may change can lock the tool out of its own folder. It
+        // inherits the output folder's permissions instead, which already let this account write; the watcher leaves it alone.
+        if (IsOnNetwork(outputFolder))
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
         try
         {
             new DirectoryInfo(path).Create(CreateSecurity(outputFolder));
@@ -69,6 +77,26 @@ internal static class TempFolder
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or NotSupportedException)
         {
             Directory.CreateDirectory(path);
+        }
+    }
+
+    /// <summary>True when <paramref name="path"/> is on a network share: a UNC path or a mapped network drive.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static bool IsOnNetwork(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) || full.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) full = full[4..];
+        else if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        if (full.Length < 2 || full[1] != ':' || !char.IsAsciiLetter(full[0])) return false;
+        try
+        {
+            return new DriveInfo(full[..1]).DriveType == DriveType.Network;
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 
