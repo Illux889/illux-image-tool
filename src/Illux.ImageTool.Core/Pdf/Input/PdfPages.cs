@@ -28,11 +28,14 @@ public static class PdfPages
             if (document.IsEncrypted) throw new UnsupportedImageException("encrypted PDFs are not supported");
             document.AddPageFactory(new PdfImageScanner.PageDictionaryFactory());
             var objects = PageObjects(document);
+            // The ids come from our own tree walk, the numbers from PdfPig: they must agree page for page.
+            if (objects.Count != document.NumberOfPages)
+                throw new UnsupportedImageException("the PDF could not be read (page tree is inconsistent)");
             var pages = new List<PdfPageInfo>();
             for (var number = 1; number <= document.NumberOfPages; number++)
             {
                 var dictionary = document.GetPage<PdfImageScanner.PageDictionary>(number).Dictionary;
-                var id = number <= objects.Count ? objects[number - 1] : default;
+                var id = objects[number - 1];
                 pages.Add(new PdfPageInfo(number, id, Geometry(document, number, dictionary)));
             }
             return pages;

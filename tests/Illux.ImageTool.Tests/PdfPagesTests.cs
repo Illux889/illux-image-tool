@@ -119,4 +119,23 @@ public sealed class PdfPagesTests : IDisposable
 
         Assert.StartsWith("the PDF could not be read (", ex.Message);
     }
+
+    [Fact]
+    public void Read_Encrypted_Throws()
+    {
+        var ex = Assert.Throws<UnsupportedImageException>(() => PdfPages.Read(TestPdfs.Encrypted(_dir, "enc.pdf")));
+
+        Assert.Equal("encrypted PDFs are not supported", ex.Message);
+    }
+
+    [Fact]
+    public void Read_DuplicateKid_Throws()
+    {
+        var path = TestPdfs.Classic(_dir, "dup.pdf",
+            (2, "2 0 obj\n<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>\nendobj"));
+
+        var ex = Assert.Throws<UnsupportedImageException>(() => PdfPages.Read(path));
+
+        Assert.Equal("the PDF could not be read (page tree is inconsistent)", ex.Message);
+    }
 }
