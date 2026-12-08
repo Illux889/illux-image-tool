@@ -21,8 +21,8 @@ namespace Illux.ImageTool.Pdf.Input;
 /// <item>a replaced image, a scaled page (and the annotations and <c>/Annots</c> arrays it moves) and an object that
 /// lived in an object stream are written again with <see cref="PdfSyntax"/>, which refuses anything it cannot write
 /// exactly; a written stream gets a direct <c>/Length</c>;</item>
-/// <item>the two new content streams of each scaled page are numbered after the highest object number of the
-/// input;</item>
+/// <item>the two new streams of each scaled page (its drawing as a form, and the stream that draws it) are numbered
+/// after the highest object number of the input;</item>
 /// <item>object streams, cross-reference streams and a linearization dictionary are left out (their numbers become
 /// free entries for the next generation);</item>
 /// <item>the header is the input's own <c>%PDF-x.y</c> (never lowered); the trailer has <c>/Size</c>, <c>/Root</c>,
@@ -54,7 +54,8 @@ public static class PdfRewriter
     /// scale by factors above 0);</item>
     /// <item><see cref="InvalidDataException"/>: the input cannot be parsed, an object cannot be read, or an object's
     /// bytes are not where its cross-reference entry and length say; a scaled page without a usable <c>/MediaBox</c>,
-    /// with a box that is not a rectangle, or sharing an object with a page scaled differently;</item>
+    /// with a box that is not a rectangle, sharing an object with a page scaled differently, or with content that cannot
+    /// be drawn exactly as a form;</item>
     /// <item><see cref="NotSupportedException"/>: an encrypted input (<c>encrypted PDFs are not supported</c>), or an
     /// object from an object stream (or the trailer) that cannot be written back exactly;</item>
     /// <item><see cref="IOException"/>: reading or writing the files.</item>
@@ -203,13 +204,19 @@ public static class PdfRewriter
             }
             written[reference.ObjectNumber] = (at, reference.Generation);
         }
-        foreach (var (reference, data) in rewritten?.Streams ?? [])
+        foreach (var (reference, entries, data) in rewritten?.Streams ?? [])
         {
             var at = output.Position;
-            var dictionary = PdfSyntax.ToBytes(new DictionaryToken(new Dictionary<NameToken, IToken>
+            byte[] dictionary;
+            try
             {
-                [NameToken.Length] = new NumericToken(data.Length),
-            }));
+                dictionary = PdfSyntax.ToBytes(entries.With("Length", new NumericToken(data.Length)));
+            }
+            catch (NotSupportedException ex)
+            {
+                throw new NotSupportedException(
+                    $"object {reference.ObjectNumber} {reference.Generation} R cannot be written back exactly ({ex.Message})", ex);
+            }
             id.AppendData(dictionary);
             id.AppendData(data);
             WriteStream(output, reference, dictionary, data);

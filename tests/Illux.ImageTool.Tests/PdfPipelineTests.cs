@@ -845,10 +845,9 @@ public sealed class PdfPipelineTests : IDisposable
         Assert.DoesNotContain("no change needed", result.Messages);
         Assert.Equal("200 × 250 mm", result.FinalSize);
         Assert.Equal(["200 × 250 mm"], PageSizes(Output()));
-        // The page's "cm" factors are written with four decimals: the drawing may differ from the box by about 0.01 mm.
         var image = Assert.Single(PdfImageScanner.Scan(Output()).Images);
-        Assert.Equal(20, image.WidthCm, 0.005);
-        Assert.Equal(25, image.HeightCm, 0.005);
+        Assert.Equal(20, image.WidthCm, 0.001);
+        Assert.Equal(25, image.HeightCm, 0.001);
         Assert.Equal((2362, 2953), Size(Output(), id)); // 300 ppi at the ordered size: not resampled
     }
 
@@ -971,6 +970,48 @@ public sealed class PdfPipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_Rotate90Page_WrongSize_ScaledAlongItsOwnAxes()
+    {
+        // MediaBox 248.1 × 199.0 mm turned by /Rotate 90: displayed 199.0 × 248.1 mm. Its displayed width (the MediaBox's
+        // height) goes to 200 mm and its displayed height (the MediaBox's width) to 250 mm; /Rotate stays.
+        var pdf = TestPdfs.OnePageWith(In, "rot.pdf", Jpeg300(landscape: true), 24.81, 19.9, " /Rotate 90");
+        var id = PdfImageScanner.Scan(pdf).Images.Single().Image;
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal(["page 1: 199.0 × 248.1 mm → 200 × 250 mm"], PageChanges(result));
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(["200 × 250 mm"], PageSizes(Output()));
+        var page = Assert.Single(PdfPages.Read(Output())).Geometry;
+        Assert.Equal(90, page.Rotate);
+        Assert.Equal(250, (page.Measured.X1 - page.Measured.X0) * PageSizing.MmPerPoint, 0.01);
+        Assert.Equal(200, (page.Measured.Y1 - page.Measured.Y0) * PageSizing.MmPerPoint, 0.01);
+        var image = Assert.Single(PdfImageScanner.Scan(Output()).Images); // in the page's own (unturned) space
+        Assert.Equal(25, image.WidthCm, 0.001);
+        Assert.Equal(20, image.HeightCm, 0.001);
+        Assert.Equal((2953, 2362), Size(Output(), id)); // 300 ppi at the ordered size: not resampled
+    }
+
+    [Fact]
+    public async Task Run_ContentThatCannotBeJoined_NeedsScaling_CouldNotBeRead()
+    {
+        var pdf = TestPdfs.Bodies(In, "hex.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << >> /Contents [4 0 R 5 0 R] >>",
+            TestPdfs.StreamBody("", "0 0 1 rg"),
+            TestPdfs.StreamBody("/Filter /ASCIIHexDecode", "3130203130203230203230207265206620>"));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(212, 299.8)));
+
+        Assert.Equal("the PDF could not be read (page object 3 0 R: its content stream 2 has a filter other than " +
+                     "FlateDecode, so it cannot be joined)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
     public async Task Run_NoImages_StillScaled()
     {
         var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4
@@ -1024,8 +1065,8 @@ public sealed class PdfPipelineTests : IDisposable
         Assert.Equal(["202 × 252 mm"], PageSizes(Output()));
         Assert.Equal((2362, 2953), Size(Output(), id));
         var image = Assert.Single(PdfImageScanner.Scan(Output()).Images);
-        Assert.Equal(20.2, image.WidthCm, 0.005);
-        Assert.Equal(25.2, image.HeightCm, 0.005);
+        Assert.Equal(20.2, image.WidthCm, 0.001);
+        Assert.Equal(25.2, image.HeightCm, 0.001);
     }
 
     [Fact]
