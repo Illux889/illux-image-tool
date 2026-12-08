@@ -995,6 +995,20 @@ public sealed class PdfPipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_ImpossibleTrailerSize_NeedsScaling_CouldNotBeRead()
+    {
+        var pdf = TestPdfs.OnePage(In, "size.pdf", Jpeg300(), 19.9, 24.81);
+        var text = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(pdf));
+        var at = text.LastIndexOf("/Size ", StringComparison.Ordinal) + "/Size ".Length;
+        File.WriteAllBytes(pdf, System.Text.Encoding.Latin1.GetBytes(text[..at] + "10000000" + text[text.IndexOf(' ', at)..]));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("the PDF could not be read (trailer /Size 10000000 is above the PDF limit of 8388607 objects)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
     public async Task Run_ContentThatCannotBeJoined_NeedsScaling_CouldNotBeRead()
     {
         var pdf = TestPdfs.Bodies(In, "hex.pdf",

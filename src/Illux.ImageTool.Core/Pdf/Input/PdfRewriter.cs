@@ -55,7 +55,7 @@ public static class PdfRewriter
     /// <item><see cref="InvalidDataException"/>: the input cannot be parsed, an object cannot be read, or an object's
     /// bytes are not where its cross-reference entry and length say; a scaled page without a usable <c>/MediaBox</c>,
     /// with a box that is not a rectangle, sharing an object with a page scaled differently, or with content that cannot
-    /// be drawn exactly as a form;</item>
+    /// be drawn exactly as a form; a trailer <c>/Size</c> that is impossible;</item>
     /// <item><see cref="NotSupportedException"/>: an encrypted input (<c>encrypted PDFs are not supported</c>), or an
     /// object from an object stream (or the trailer) that cannot be written back exactly;</item>
     /// <item><see cref="IOException"/>: reading or writing the files.</item>
@@ -227,7 +227,9 @@ public static class PdfRewriter
 
     /// <summary>
     /// What scaling <paramref name="pages"/> writes (<see cref="PdfPageScaler"/>), its new objects numbered after the
-    /// highest number the input uses (in any revision, free or in use, or below its trailer's <c>/Size</c>).
+    /// highest number the input uses (in any revision, free or in use, or below its trailer's <c>/Size</c>). A
+    /// <c>/Size</c> above 8,388,607 or more than 100,000 above the highest number in use is refused
+    /// (<see cref="InvalidDataException"/>): it would make the cross-reference table huge.
     /// </summary>
     private static PdfPageScaler.Result ScalePages(Structure structure, List<IndirectReference> references, IEnumerable<long> freed,
         Dictionary<IndirectReference, PdfPageTransform> pages, Dictionary<IndirectReference, Replacement> streams)
@@ -240,17 +242,32 @@ public static class PdfRewriter
             if (Read(structure, page) is not DictionaryToken dictionary || dictionary.Data.ContainsKey("Kids"))
                 throw new ArgumentException($"Object {page.ObjectNumber} {page.Generation} R is not a page.", nameof(pages));
         }
-        var highest = structure.CrossReferenceTable.Parts.SelectMany(p => p.ObjectOffsets.Keys).Select(r => r.ObjectNumber)
+        var used = structure.CrossReferenceTable.Parts.SelectMany(p => p.ObjectOffsets.Keys).Select(r => r.ObjectNumber)
             .Concat(structure.CrossReferenceTable.ObjectOffsets.Keys.Select(r => r.ObjectNumber))
             .Concat(freed)
-            .Append(structure.Trailer.Size - 1L)
+            .DefaultIfEmpty(0)
             .Max();
+        // The table written is dense up to the highest number, so an impossible /Size must not choose the new numbers.
+        long size = structure.Trailer.Size;
+        if (size > MaxObjectNumber)
+            throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture,
+                $"trailer /Size {size} is above the PDF limit of {MaxObjectNumber} objects"));
+        if (size > used + MaxSizeAboveUsed)
+            throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture,
+                $"trailer /Size {size} is far above the highest object number {used}"));
+        var highest = Math.Max(used, size - 1);
         var result = PdfPageScaler.Prepare(pages, r => existing.Contains(r) ? Read(structure, r) : null, highest + 1);
         foreach (var reference in result.Objects.Keys.Where(streams.ContainsKey))
             throw new ArgumentException(
                 $"Object {reference.ObjectNumber} {reference.Generation} R is both replaced and moved with a scaled page.", "replacements");
         return result;
     }
+
+    /// <summary>The most indirect objects a PDF may have (ISO 32000-1, C.2): a larger trailer <c>/Size</c> is refused.</summary>
+    private const long MaxObjectNumber = 8_388_607;
+
+    /// <summary>How far the trailer's <c>/Size</c> may be above the highest object number in use before it is refused.</summary>
+    private const long MaxSizeAboveUsed = 100_000;
 
     /// <summary>An object written again for a scaled page; its body also goes into <paramref name="id"/>.</summary>
     private static void WriteRewritten(Stream output, IndirectReference reference, IToken token, IncrementalHash id)

@@ -1039,6 +1039,42 @@ public sealed class PdfRewriterTests : IDisposable
     }
 
     [Fact]
+    public void Write_TrailerSize_ImpossibleRefused_OtherwiseNumbersStartAtIt()
+    {
+        string WithSize(string name, long size)
+        {
+            var pdf = TestPdfs.OnePage(_dir, name, Jpeg(), 10, 7.5);
+            var text = RawText(pdf);
+            var at = text.LastIndexOf("trailer\n<< /Size ", StringComparison.Ordinal) + "trailer\n<< /Size ".Length;
+            var end = text.IndexOf(' ', at);
+            File.WriteAllBytes(pdf, Encoding.Latin1.GetBytes(text[..at] + size.ToString(CultureInfo.InvariantCulture) + text[end..]));
+            return pdf;
+        }
+        var highest = Objects(TestPdfs.OnePage(_dir, "plain.pdf", Jpeg(), 10, 7.5)).Keys.Max(r => r.ObjectNumber);
+
+        foreach (var (size, message) in new[]
+                 {
+                     (8_388_608L, "trailer /Size 8388608 is above the PDF limit of 8388607 objects"),
+                     (int.MaxValue, $"trailer /Size {int.MaxValue} is above the PDF limit of 8388607 objects"),
+                     (highest + 100_001, $"trailer /Size {highest + 100_001} is far above the highest object number {highest}"),
+                 })
+        {
+            var pdf = WithSize($"size-{size}.pdf", size);
+            var page = Assert.Single(PdfPages.Read(pdf)).Object;
+            var ex = Assert.Throws<InvalidDataException>(() =>
+                PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [page] = Uneven }));
+            Assert.Equal(message, ex.Message);
+            Assert.Empty(Directory.GetFiles(OutDir));
+        }
+
+        // At most 100,000 above: accepted, and the new objects are numbered from /Size.
+        var fine = WithSize("fine.pdf", highest + 100_000);
+        PdfRewriter.Write(fine, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [Assert.Single(PdfPages.Read(fine)).Object] = Uneven });
+        AssertValidStructure(Out());
+        Assert.Equal(highest + 100_001, Objects(Out()).Keys.Max(r => r.ObjectNumber));
+    }
+
+    [Fact]
     public void Write_Transform_SixDecimals_SameForDrawingAndBoxes()
     {
         var pdf = TestPdfs.Bodies(_dir, "precise.pdf",
