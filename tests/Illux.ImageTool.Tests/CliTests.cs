@@ -344,7 +344,7 @@ public sealed class CliTests : AppRootTestBase
         var (exit, output) = await Run("--help");
 
         Assert.Equal(0, exit);
-        foreach (var token in new[] { "8bit", "resample", "upsample", "baseline", "output=same", "missingppi=", "quality=", "filter=", "IlluxImageTool.exe ae", "IlluxImageTool.exe run" })
+        foreach (var token in new[] { "8bit", "resample", "upsample", "baseline", "output=same", "missingppi=", "quality=", "filter=", "width=", "height=", "enlarge=", "result", "IlluxImageTool.exe ae", "IlluxImageTool.exe run" })
         {
             Assert.Contains(token, output);
         }

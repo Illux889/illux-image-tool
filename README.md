@@ -43,7 +43,7 @@ Width and height are checked separately, and every rule has its own target and r
 
 ## Use from Esko Automation Engine
 
-See [docs/ae-setup.md](docs/ae-setup.md).
+See [docs/ae-setup.md](docs/ae-setup.md). The tool can also check and scale PDFs to the ordered size (`width=`, `height=`, `enlarge=`) and write a result file with the status `READY`, `FIXED` or `FAILED` (`result`) for routing in AE; see "Production status" there.
 
 ## Watched folders
 
