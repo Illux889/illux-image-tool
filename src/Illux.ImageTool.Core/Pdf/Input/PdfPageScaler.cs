@@ -20,7 +20,8 @@ namespace Illux.ImageTool.Pdf.Input;
 /// Its content: one content stream's data copied as it is with its <c>/Filter</c> and <c>/DecodeParms</c>; several
 /// decoded (no filter or FlateDecode only, else the file is refused), joined by a line feed and Flate-encoded.</item>
 /// <item>The page gets <c>/Contents</c> = one new stream <c>q Sx 0 0 Sy Tx Ty cm /IlluxPage Do Q</c> and
-/// <c>/Resources &lt;&lt; /XObject &lt;&lt; /IlluxPage n 0 R &gt;&gt; &gt;&gt;</c>. New objects are numbered from
+/// <c>/Resources &lt;&lt; /XObject &lt;&lt; /IlluxPage n 0 R &gt;&gt; &gt;&gt;</c> (<c>IlluxPage1</c>, … when the page's
+/// own resources already name an XObject so). New objects are numbered from
 /// <c>firstNumber</c> in page object order, the form before the page's stream. A page without content gets neither.</item>
 /// <item>The page dictionary gets <c>/MediaBox</c> and <c>/CropBox</c> (its own or inherited through <c>/Parent</c>;
 /// a CropBox that is nowhere is not invented) and its own <c>/BleedBox</c>, <c>/TrimBox</c>, <c>/ArtBox</c>,
