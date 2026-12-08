@@ -29,6 +29,9 @@ public sealed record PipelineResult(Status Status, IReadOnlyList<string> Message
 public static class ImagePipeline
 {
     private const double AssumedPpi = 72;
+
+    /// <summary>The warning for an image without a stored resolution that is taken as 72 ppi (also for an image to a page).</summary>
+    internal const string AssumedPpiMessage = "no resolution stored — assumed 72 ppi";
     private const double CmPerInch = 2.54;
     private const double LargeFactor = 4;
 
@@ -147,7 +150,7 @@ public static class ImagePipeline
                         warning = true;
                         break;
                     default:
-                        messages.Insert(0, $"no resolution stored — assumed {Format(AssumedPpi)} ppi");
+                        messages.Insert(0, AssumedPpiMessage);
                         warning = true;
                         resolution = new Resolution(AssumedPpi, AssumedPpi);
                         break;

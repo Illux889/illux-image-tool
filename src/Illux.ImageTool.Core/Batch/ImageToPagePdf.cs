@@ -51,7 +51,7 @@ public static class ImageToPagePdf
         {
             // The page size needs a resolution, so missingppi=skip assumes 72 ppi here too.
             if (options.MissingPpi == MissingPpiPolicy.Error) return Failed(pdfPath, "no resolution stored (missingppi=error)");
-            messages.Add("no resolution stored, assumed 72 ppi");
+            messages.Add(ImagePipeline.AssumedPpiMessage);
             warning = true;
             own = new Resolution(AssumedPpi, AssumedPpi);
         }

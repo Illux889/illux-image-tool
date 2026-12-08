@@ -192,7 +192,7 @@ public sealed class ImageToPagePdfTests : IDisposable
         var result = await Run(input, Order(200, 250) with { MissingPpi = policy });
 
         Assert.Equal(Status.Warning, result.Status);
-        Assert.Equal("no resolution stored, assumed 72 ppi", result.Messages[0]);
+        Assert.Equal("no resolution stored — assumed 72 ppi", result.Messages[0]); // as for an image file without a page size
         Assert.True(Resampled(result));
         Assert.Equal("200 × 250.1 mm", PageSize(Output));
     }
