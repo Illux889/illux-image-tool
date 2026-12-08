@@ -92,7 +92,7 @@ public static class ParameterParser
     private static double ParseMillimetres(string raw, string? value, double max)
     {
         var text = value?.Replace(',', '.');
-        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm) || mm <= 0 || mm > max)
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm) || !(mm > 0 && mm <= max))
         {
             throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres above 0 and at most {max.ToString(CultureInfo.InvariantCulture)}.");
         }

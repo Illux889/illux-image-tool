@@ -182,13 +182,21 @@ public class ParameterParserTests
     [InlineData("width=-5")]
     [InlineData("width=abc")]
     [InlineData("width=15001")]
+    [InlineData("width=NaN")]
+    [InlineData("width=Infinity")]
+    [InlineData("height=NaN")]
     [InlineData("width")]
     [InlineData("enlarge=0")]
     [InlineData("enlarge=10.5")]
+    [InlineData("enlarge=NaN")]
+    [InlineData("enlarge=Infinity")]
     [InlineData("result=yes")]
     public void Parse_BadPageValues_Throw(string parameter)
     {
-        var ex = Assert.Throws<ParameterException>(() => ParameterParser.Parse([parameter, "width=200", "height=250"]));
+        // Valid companions for the other page parameters, so only the bad value can be the reason.
+        var name = parameter.Split('=')[0];
+        var companions = new[] { "width=200", "height=250" }.Where(p => !p.StartsWith(name + "="));
+        var ex = Assert.Throws<ParameterException>(() => ParameterParser.Parse([parameter, .. companions]));
         Assert.Contains(parameter, ex.Message);
     }
 
