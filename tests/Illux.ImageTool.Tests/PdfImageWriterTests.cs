@@ -4,9 +4,13 @@ using System.Text;
 using ImageMagick;
 using Illux.ImageTool.Imaging;
 using Illux.ImageTool.Jpeg;
+using Illux.ImageTool.Options;
 using Illux.ImageTool.Pdf;
+using Illux.ImageTool.Pdf.Input;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Tokens;
 using ICCBasedColorSpaceDetails = UglyToad.PdfPig.Graphics.Colors.ICCBasedColorSpaceDetails;
 
 namespace Illux.ImageTool.Tests;
@@ -471,6 +475,119 @@ public sealed class PdfImageWriterTests : IDisposable
     [InlineData(new byte[] { (byte)'I', (byte)'I', 42, 0, 200, 0, 0, 0 }, 1)] // IFD offset past the end
     [InlineData(new byte[] { 1, 2, 3 }, 1)]
     public void ExifOrientation_FromTiff(byte[] tiff, int expected) => Assert.Equal(expected, ExifOrientation.FromTiff(tiff));
+
+    // ---- WriteAtSize: the page as displayed is exactly the given size (an image becoming a page of the ordered size) ----
+
+    /// <summary>Each page's displayed size in mm (width, height).</summary>
+    private static (double Width, double Height) PageMm(string pdf)
+    {
+        var geometry = Assert.Single(PdfPages.Read(pdf)).Geometry;
+        var box = geometry.Measured;
+        var (w, h) = ((box.X1 - box.X0) * geometry.UserUnit * PageSizing.MmPerPoint, (box.Y1 - box.Y0) * geometry.UserUnit * PageSizing.MmPerPoint);
+        return geometry.Rotate is 90 or 270 ? (h, w) : (w, h);
+    }
+
+    [Fact]
+    public void WriteAtSize_PageIsExactSize()
+    {
+        var path = TestImages.Write(_dir, "a.jpg", 1000, 800, ColorSpace.sRGB, 8, 200);
+        var pdf = Path.Combine(_dir, "a.pdf");
+
+        PdfImageWriter.WriteAtSize(path, 250, 200, pdf);
+
+        var (width, height) = PageMm(pdf);
+        Assert.Equal(250, width, 0.01);
+        Assert.Equal(200, height, 0.01);
+        var raw = RawText(pdf);
+        Assert.Matches(@"/MediaBox \[0 0 ([\d.]+) ([\d.]+)\] /TrimBox \[0 0 \1 \2\]", raw);
+        var image = SingleImage(pdf, out var page);
+        Assert.Equal(page.Width, image.BoundingBox.Width, 0.01); // the image fills the page
+        Assert.Equal(page.Height, image.BoundingBox.Height, 0.01);
+    }
+
+    [Fact]
+    public void WriteAtSize_KeepsJpegBytesAndIccProfile()
+    {
+        var path = TestImages.Write(_dir, "a.jpg", 120, 80, ColorSpace.sRGB, 8, 200, icc: TestImages.SrgbIcc);
+        var pdf = Path.Combine(_dir, "a.pdf");
+
+        PdfImageWriter.WriteAtSize(path, 60, 40, pdf);
+
+        Assert.Equal(File.ReadAllBytes(path), SingleImage(pdf, out _).RawBytes.ToArray());
+        Assert.Equal(TestImages.SrgbIcc, IccStream(pdf));
+    }
+
+    /// <summary>The data of the ICC stream the image's colour space refers to.</summary>
+    private static byte[] IccStream(string pdf)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(RawText(pdf), @"/ColorSpace \[/ICCBased (\d+) 0 R\]");
+        Assert.True(match.Success, "no ICCBased colour space");
+        using var document = PdfDocument.Open(File.ReadAllBytes(pdf));
+        var stream = Assert.IsType<StreamToken>(document.Structure.GetObject(new IndirectReference(int.Parse(match.Groups[1].Value), 0)).Data);
+        return stream.Data.ToArray();
+    }
+
+    [Fact]
+    public void WriteAtSize_MismatchedProfile_Throws()
+    {
+        var path = TestImages.Write(_dir, "g.jpg", 64, 48, ColorSpace.Gray, 8, 200, icc: TestImages.SrgbIcc);
+        var pdf = Path.Combine(_dir, "g.pdf");
+
+        var ex = Assert.Throws<UnsupportedImageException>(() => PdfImageWriter.WriteAtSize(path, 60, 40, pdf));
+
+        Assert.Equal("the image's colour profile does not match its colours, so it cannot go into the PDF unchanged", ex.Message);
+        Assert.False(File.Exists(pdf));
+    }
+
+    [Fact]
+    public void WriteAtSize_Orientation6_DisplayedPageIsTheGivenSize()
+    {
+        // 300 × 200 px stored, turned a quarter by EXIF 6: displayed portrait, so a 100 × 150 mm page.
+        var path = TestImages.Write(_dir, "o6.jpg", 300, 200, ColorSpace.sRGB, 8, 150);
+        SetOrientation(path, 6);
+        var pdf = Path.Combine(_dir, "o6.pdf");
+
+        PdfImageWriter.WriteAtSize(path, 100, 150, pdf);
+
+        var (width, height) = PageMm(pdf);
+        Assert.Equal(100, width, 0.01);
+        Assert.Equal(150, height, 0.01);
+        Assert.Equal(File.ReadAllBytes(path), SingleImage(pdf, out _).RawBytes.ToArray());
+        // The image fills the page turned a quarter, its first stored row down the right side (EXIF 6), as Write draws it.
+        var w = PdfObjectWriter.Number(150 / PageSizing.MmPerPoint);
+        var h = PdfObjectWriter.Number(100 / PageSizing.MmPerPoint);
+        Assert.Contains($"q 0 -{w} {h} 0 0 {w} cm /Im0 Do Q", RawText(pdf));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(-1, 10)]
+    [InlineData(double.NaN, 10)]
+    [InlineData(10, double.PositiveInfinity)]
+    public void WriteAtSize_SizeNotPositive_Throws(double width, double height)
+    {
+        var path = TestImages.Write(_dir, "a.jpg", 64, 48, ColorSpace.sRGB, 8, 200);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => PdfImageWriter.WriteAtSize(path, width, height, Path.Combine(_dir, "a.pdf")));
+    }
+
+    [Fact]
+    public void Orientation_JpegExif_TiffTag_DefaultOne()
+    {
+        var plain = TestImages.Write(_dir, "plain.jpg", 30, 20, ColorSpace.sRGB, 8, 150);
+        var jpeg = TestImages.Write(_dir, "o8.jpg", 30, 20, ColorSpace.sRGB, 8, 150);
+        SetOrientation(jpeg, 8);
+        var tiff = TestImages.Write(_dir, "o6.tif", 30, 20, ColorSpace.sRGB, 8, 150);
+        using (var image = new MagickImage(tiff))
+        {
+            image.Orientation = OrientationType.RightTop;
+            image.Write(tiff);
+        }
+
+        Assert.Equal(1, PdfImageWriter.Orientation(plain));
+        Assert.Equal(8, PdfImageWriter.Orientation(jpeg));
+        Assert.Equal(6, PdfImageWriter.Orientation(tiff));
+    }
 
     [Fact]
     public void Pdf_UnreadableInput_LeavesNoFile()
