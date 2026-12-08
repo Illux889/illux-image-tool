@@ -45,6 +45,21 @@ public sealed class PdfImageScannerTests : IDisposable
     }
 
     [Fact]
+    public void Scan_ExtraRestoreInPageContent_Reported()
+    {
+        // A Q with no q open at page level would end a wrapping "q … cm" early; one inside a form is isolated by the form.
+        var balanced = PdfImageScanner.Scan(TestPdfs.OnePage(_dir, "balanced.pdf", Jpeg(), 20, 15));
+        var page = PdfImageScanner.Scan(TestPdfs.WithExtraRestore(_dir, "page.pdf", Jpeg(), 20, 15));
+        var form = PdfImageScanner.Scan(TestPdfs.WithExtraRestore(_dir, "form.pdf", Jpeg(), 20, 15, inForm: true));
+
+        Assert.Empty(balanced.UnbalancedRestorePages);
+        Assert.Equal([1], page.UnbalancedRestorePages);
+        Assert.Empty(form.UnbalancedRestorePages);
+        Assert.Equal(20, Assert.Single(page.Images).WidthCm, 0.01);
+        Assert.Equal(20, Assert.Single(form.Images).WidthCm, 0.01);
+    }
+
+    [Fact]
     public void Scan_Rotated90_UsesImageAxes()
     {
         var scan = PdfImageScanner.Scan(TestPdfs.OnePage(_dir, "rot.pdf", Jpeg("r.jpg", 800, 400), 20, 10, rotateDegrees: 90));

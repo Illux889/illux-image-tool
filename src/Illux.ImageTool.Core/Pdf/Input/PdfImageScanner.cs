@@ -121,6 +121,7 @@ public static class PdfImageScanner
 
         private readonly List<PdfImageUse> _uses = [];
         private int _inline;
+        private readonly HashSet<int> _unbalanced = [];
 
         // Every image object in the file, the page thumbnails and each image's /SMask and /Mask objects (noted by
         // CheckSupported), and the images the walk reaches (ruling Q16).
@@ -145,7 +146,7 @@ public static class PdfImageScanner
             for (var number = 1; number <= document.NumberOfPages; number++) ScanPage(number);
             var header = headerVersion ?? document.Version.ToString("0.0", CultureInfo.InvariantCulture);
             var catalogVersion = (Resolve(Get(document.Structure.Catalog.CatalogDictionary, "Version")) as NameToken)?.Data;
-            return new PdfScan(HigherVersion(header, catalogVersion), document.NumberOfPages, Aggregate(), _inline, NotDrawn());
+            return new PdfScan(HigherVersion(header, catalogVersion), document.NumberOfPages, Aggregate(), _inline, NotDrawn(), _unbalanced);
         }
 
         private void ScanPage(int number)
@@ -159,8 +160,9 @@ public static class PdfImageScanner
             // Translation does not change a drawn size, so a page's scale factors alone give its start matrix.
             var start = pageFactors != null && pageFactors.TryGetValue(number, out var factors)
                 ? new Matrix(factors.Sx, 0, 0, factors.Sy, 0, 0) : Matrix.Identity;
-            Walk(operations, resources, start, 0, [], (id, m) =>
+            var unbalanced = Walk(operations, resources, start, 0, [], (id, m) =>
                 pageUses.Add((id, m.WidthAxis * userUnit * CmPerPoint, m.HeightAxis * userUnit * CmPerPoint)));
+            if (unbalanced) _unbalanced.Add(number);
 
             var order = new Dictionary<PdfObjectId, int>();
             foreach (var (id, width, height) in pageUses)
@@ -173,11 +175,13 @@ public static class PdfImageScanner
             }
         }
 
-        private void Walk(IReadOnlyList<IGraphicsStateOperation> operations, DictionaryToken? resources, Matrix start,
+        /// <summary>Walks one content stream; true when it has a <c>Q</c> while none of its own <c>q</c> is open.</summary>
+        private bool Walk(IReadOnlyList<IGraphicsStateOperation> operations, DictionaryToken? resources, Matrix start,
             int depth, HashSet<IndirectReference> activeForms, Action<PdfObjectId, Matrix> onImage)
         {
             var ctm = start;
             var saved = new Stack<Matrix>();
+            var unbalanced = false;
             foreach (var operation in operations)
             {
                 switch (operation)
@@ -187,6 +191,7 @@ public static class PdfImageScanner
                         break;
                     case Pop:
                         if (saved.Count > 0) ctm = saved.Pop();
+                        else unbalanced = true;
                         break;
                     case ModifyCurrentTransformationMatrix cm when cm.Value.Length >= 6:
                         ctm = new Matrix(cm.Value[0], cm.Value[1], cm.Value[2], cm.Value[3], cm.Value[4], cm.Value[5]).Then(ctm);
@@ -196,6 +201,7 @@ public static class PdfImageScanner
                         break;
                 }
             }
+            return unbalanced;
         }
 
         private void Invoke(string name, DictionaryToken? resources, Matrix ctm, int depth,
