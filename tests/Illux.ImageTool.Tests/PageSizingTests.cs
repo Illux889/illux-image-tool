@@ -49,6 +49,65 @@ public sealed class PageSizingTests
         Assert.Equal(250, plan.FinalHeightMm, 6);
     }
 
+    // ---- the routing contract's edges: 0.5 mm per side, 1 % proportion difference ----
+
+    [Theory]
+    [InlineData(200.5, 250)]     // exactly 0.5 mm wider
+    [InlineData(199.5, 250)]     // exactly 0.5 mm narrower
+    [InlineData(200, 250.5)]
+    [InlineData(200, 249.5)]
+    [InlineData(200.5, 249.5)]   // both sides at the edge
+    [InlineData(200.49, 250.49)] // just inside
+    public void Plan_AtMostHalfAMillimetrePerSide_RightSize(double w, double h)
+    {
+        var plan = PageSizing.Plan(Page(w, h), Order(), 1);
+
+        Assert.False(plan.Corrected);
+        Assert.Null(plan.Failure);
+        Assert.Null(plan.Change);
+        Assert.Equal((1, 1, 0, 0), (plan.Sx, plan.Sy, plan.Tx, plan.Ty));
+    }
+
+    [Theory]
+    [InlineData(200.51, 250)] // just outside: scaled to the order
+    [InlineData(200, 249.49)]
+    [InlineData(199.49, 249.4)]
+    public void Plan_JustOverHalfAMillimetre_Scaled(double w, double h)
+    {
+        var plan = PageSizing.Plan(Page(w, h), Order(), 1);
+
+        Assert.True(plan.Corrected);
+        Assert.Null(plan.Failure);
+        Assert.Equal(200, plan.FinalWidthMm, 9);
+        Assert.Equal(250, plan.FinalHeightMm, 9);
+    }
+
+    [Theory]
+    [InlineData(202, 250)]    // proportions exactly 1 % wider
+    [InlineData(198, 250)]    // exactly 1 % narrower
+    [InlineData(201.9, 250)]  // just inside
+    [InlineData(200, 247.6)]  // just inside, from the height (0.97 %)
+    public void Plan_ProportionsAtMostOnePercentOff_Scaled(double w, double h)
+    {
+        var plan = PageSizing.Plan(Page(w, h), Order(), 1);
+
+        Assert.Null(plan.Failure);
+        Assert.True(plan.Corrected);
+    }
+
+    [Theory]
+    [InlineData(202.1, 250)] // just outside (1.05 %)
+    [InlineData(197.9, 250)]
+    [InlineData(200, 247.5)] // 1.0101 % from the height
+    public void Plan_ProportionsOverOnePercentOff_Fails(double w, double h)
+    {
+        var plan = PageSizing.Plan(Page(w, h), Order(), 1);
+
+        Assert.NotNull(plan.Failure);
+        Assert.EndsWith("proportions differ, not scaled", plan.Failure);
+        Assert.False(plan.Corrected);
+    }
+
     [Fact]
     public void Plan_Turned_Fails()
     {

@@ -25,6 +25,12 @@ public static class PageSizing
     public const double ProportionTolerance = 0.01;
     public const double MmPerPoint = 25.4 / 72;
 
+    /// <summary>
+    /// Floating-point slack for the two limits, so a page exactly at 0.5 mm or 1 % counts as within them ("at most"):
+    /// 202 × 250 mm for 200 × 250 computes as 1.0100000000000002 times the ordered proportions.
+    /// </summary>
+    private const double Slack = 1e-9;
+
     public static PageScalePlan Plan(PageGeometry page, PageSize order, int pageNumber)
     {
         var box = page.Measured;
@@ -34,11 +40,11 @@ public static class PageSizing
         var w = swap ? boxH : boxW;
         var h = swap ? boxW : boxH;
 
-        var withinTolerance = Math.Abs(w - order.WidthMm) <= ToleranceMm
-                              && Math.Abs(h - order.HeightMm) <= ToleranceMm;
+        var withinTolerance = Math.Abs(w - order.WidthMm) <= ToleranceMm + Slack
+                              && Math.Abs(h - order.HeightMm) <= ToleranceMm + Slack;
 
         if (!withinTolerance
-            && Math.Abs((w / h) / (order.WidthMm / order.HeightMm) - 1) > ProportionTolerance)
+            && Math.Abs((w / h) / (order.WidthMm / order.HeightMm) - 1) > ProportionTolerance + Slack)
         {
             var failure = string.Create(CultureInfo.InvariantCulture,
                 $"page {pageNumber} is {w:0.0} × {h:0.0} mm, ordered {Mm(order.WidthMm, order.HeightMm)}: proportions differ, not scaled");
