@@ -69,6 +69,9 @@ if /i "%~1"=="output" goto join_value
 if /i "%~1"=="quality" goto join_value
 if /i "%~1"=="filter" goto join_value
 if /i "%~1"=="missingppi" goto join_value
+if /i "%~1"=="width" goto join_value
+if /i "%~1"=="height" goto join_value
+if /i "%~1"=="enlarge" goto join_value
 if /i "%~1"=="resample" goto join_number
 if /i "%~1"=="upsample" goto join_number
 :plain

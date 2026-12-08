@@ -34,7 +34,9 @@ public sealed record ProcessingOptions(
     OutputMode Output,
     MissingPpiPolicy MissingPpi,
     int JpegQuality,
-    ResampleFilter Filter)
+    ResampleFilter Filter,
+    PageSize? Page = null,
+    bool WriteResult = false)
 {
     public static ProcessingOptions Default { get; } = new(
         Operations.All, ResolutionRules.Defaults, OutputMode.Same, MissingPpiPolicy.Assume72, 95, ResampleFilter.Bicubic);

@@ -137,6 +137,70 @@ public class ParameterParserTests
     }
 
     [Fact]
+    public void Parse_WidthHeight_SetsPageAndResult()
+    {
+        var options = ParameterParser.Parse(["width=200", "height=250"]);
+        Assert.Equal(new PageSize(200, 250, 0), options.Page);
+        Assert.True(options.WriteResult);
+    }
+
+    [Fact]
+    public void Parse_Enlarge_SetsEnlarge()
+    {
+        var options = ParameterParser.Parse(["width=200", "height=250", "enlarge=1"]);
+        Assert.Equal(1, options.Page!.EnlargeMm);
+    }
+
+    [Fact]
+    public void Parse_DecimalPointAndComma()
+    {
+        var options = ParameterParser.Parse(["width=200.5", "height=250,5"]);
+        Assert.Equal(200.5, options.Page!.WidthMm);
+        Assert.Equal(250.5, options.Page.HeightMm);
+    }
+
+    [Fact]
+    public void Parse_Result_Alone_OnlyWritesResult()
+    {
+        var options = ParameterParser.Parse(["result"]);
+        Assert.True(options.WriteResult);
+        Assert.Null(options.Page);
+    }
+
+    [Theory]
+    [InlineData("width=200", "width")]
+    [InlineData("height=250", "height")]
+    [InlineData("enlarge=1", "enlarge")]
+    public void Parse_IncompletePageParameters_Throw(string parameter, string named)
+    {
+        var ex = Assert.Throws<ParameterException>(() => ParameterParser.Parse([parameter]));
+        Assert.Contains(named, ex.Message);
+    }
+
+    [Theory]
+    [InlineData("width=0")]
+    [InlineData("width=-5")]
+    [InlineData("width=abc")]
+    [InlineData("width=15001")]
+    [InlineData("width")]
+    [InlineData("enlarge=0")]
+    [InlineData("enlarge=10.5")]
+    [InlineData("result=yes")]
+    public void Parse_BadPageValues_Throw(string parameter)
+    {
+        var ex = Assert.Throws<ParameterException>(() => ParameterParser.Parse([parameter, "width=200", "height=250"]));
+        Assert.Contains(parameter, ex.Message);
+    }
+
+    [Fact]
+    public void Parse_NoNewParameters_DefaultsUnchanged()
+    {
+        var options = ParameterParser.Parse([]);
+        Assert.Null(options.Page);
+        Assert.False(options.WriteResult);
+    }
+
+    [Fact]
     public void Worst_ReturnsHighest()
     {
         Assert.Equal(Status.Warning, Status.Ok.Worst(Status.Warning));

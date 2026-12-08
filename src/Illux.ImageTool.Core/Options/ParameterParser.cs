@@ -16,6 +16,7 @@ public static class ParameterParser
 
         var options = ProcessingOptions.Default;
         var operations = Operations.None;
+        double? width = null, height = null, enlarge = null;
 
         foreach (var raw in parameters)
         {
@@ -51,12 +52,51 @@ public static class ParameterParser
                 case "quality":
                     options = options with { JpegQuality = ParseInt(raw, value, 1, 100) };
                     break;
+                case "width":
+                    width = ParseMillimetres(raw, value, MaxPageMm);
+                    break;
+                case "height":
+                    height = ParseMillimetres(raw, value, MaxPageMm);
+                    break;
+                case "enlarge":
+                    enlarge = ParseMillimetres(raw, value, MaxEnlargeMm);
+                    break;
+                case "result" when value is null:
+                    options = options with { WriteResult = true };
+                    break;
                 default:
                     throw new ParameterException($"Unknown parameter '{raw}'.");
             }
         }
 
+        if (width.HasValue != height.HasValue)
+        {
+            throw new ParameterException("width and height must be given together.");
+        }
+        if (enlarge.HasValue && !width.HasValue)
+        {
+            throw new ParameterException("enlarge needs width and height.");
+        }
+        if (width.HasValue)
+        {
+            options = options with { Page = new PageSize(width.Value, height!.Value, enlarge ?? 0), WriteResult = true };
+        }
+
         return operations == Operations.None ? options : options with { Operations = operations };
+    }
+
+    private const double MaxPageMm = 15000;
+    private const double MaxEnlargeMm = 10;
+
+    // Millimetres with decimal point or comma; more than 0 and at most max.
+    private static double ParseMillimetres(string raw, string? value, double max)
+    {
+        var text = value?.Replace(',', '.');
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm) || mm <= 0 || mm > max)
+        {
+            throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres above 0 and at most {max.ToString(CultureInfo.InvariantCulture)}.");
+        }
+        return mm;
     }
 
     // The documented value is "72"; the enum member is Assume72.
