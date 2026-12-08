@@ -11,21 +11,25 @@ using UglyToad.PdfPig.Tokens;
 namespace Illux.ImageTool.Pdf.Input;
 
 /// <summary>
-/// Writes a PDF again in full with some image streams replaced (rulings P1, P1b). PdfPig reads the input's
+/// Writes a PDF again in full with some image streams replaced (rulings P1, P1b) and some pages scaled (design 6.3,
+/// <see cref="PdfPageScaler"/>). PdfPig reads the input's
 /// cross-reference data and objects; every object is then written as a plain object, followed by one classic
 /// cross-reference table and trailer:
 /// <list type="bullet">
 /// <item>an unchanged object stored plainly in the input is copied byte for byte from <c>n g obj</c> through
 /// <c>endobj</c> (<see cref="PdfRawObjects"/>), indirect <c>/Length</c> and all;</item>
-/// <item>a replaced image and an object that lived in an object stream are written again with
-/// <see cref="PdfSyntax"/>, which refuses anything it cannot write exactly; a written stream gets a direct
-/// <c>/Length</c>;</item>
+/// <item>a replaced image, a scaled page (and the annotations and <c>/Annots</c> arrays it moves) and an object that
+/// lived in an object stream are written again with <see cref="PdfSyntax"/>, which refuses anything it cannot write
+/// exactly; a written stream gets a direct <c>/Length</c>;</item>
+/// <item>the two new content streams of each scaled page are numbered after the highest object number of the
+/// input;</item>
 /// <item>object streams, cross-reference streams and a linearization dictionary are left out (their numbers become
 /// free entries for the next generation);</item>
 /// <item>the header is the input's own <c>%PDF-x.y</c> (never lowered); the trailer has <c>/Size</c>, <c>/Root</c>,
-/// <c>/Info</c> and <c>/ID</c> only. Ruling Q18: with replacements, the second <c>/ID</c> element becomes the MD5 of the
-/// first element and of each replaced object's dictionary and data in object order (the same input and replacements
-/// give the same file); the first element is kept. Without replacements <c>/ID</c> is kept as it is.</item>
+/// <c>/Info</c> and <c>/ID</c> only. Ruling Q18: with replacements or scaled pages, the second <c>/ID</c> element
+/// becomes the MD5 of the first element and of each object written anew (a replaced object's dictionary and data, a
+/// rewritten object's body, a new stream's dictionary and data) in object order (the same input, replacements and pages
+/// give the same file); the first element is kept. Without either <c>/ID</c> is kept as it is.</item>
 /// </list>
 /// A replacement's data is copied from its file (<see cref="PdfImageStream.DataPath"/>), so only one buffer of it is in
 /// memory at a time. PdfPig 0.1.16 does not cache stream objects it reads at their cross-reference offset, so each
@@ -40,13 +44,17 @@ public static class PdfRewriter
     /// <paramref name="replacements"/> given new dictionaries and data (each dictionary is PDF syntax, as
     /// <see cref="PdfImageEncoder"/> writes it; its <c>/Length</c> is replaced by the data length; the data files must stay
     /// in place until this returns). An existing file at
-    /// <paramref name="outputPdf"/> is replaced only on success; on any exception nothing new is left there. Throws:
+    /// <paramref name="outputPdf"/> is replaced only on success; on any exception nothing new is left there. Each page
+    /// object in <paramref name="pages"/> is scaled by its transform (see <see cref="PdfPageScaler"/>); null or empty
+    /// writes exactly what the call without it writes. Throws:
     /// <list type="bullet">
     /// <item><see cref="ArgumentException"/>: the caller's fault (output = input, an object the input does not have, a
     /// replacement dictionary that is not exactly one dictionary or cannot be written exactly, a data file that is
-    /// missing);</item>
+    /// missing; a page that is not a page of the input or is also replaced, a transform that is not finite or does not
+    /// scale by factors above 0);</item>
     /// <item><see cref="InvalidDataException"/>: the input cannot be parsed, an object cannot be read, or an object's
-    /// bytes are not where its cross-reference entry and length say;</item>
+    /// bytes are not where its cross-reference entry and length say; a scaled page without a usable <c>/MediaBox</c>,
+    /// with a box that is not a rectangle, or sharing an object with a page scaled differently;</item>
     /// <item><see cref="NotSupportedException"/>: an encrypted input (<c>encrypted PDFs are not supported</c>), or an
     /// object from an object stream (or the trailer) that cannot be written back exactly;</item>
     /// <item><see cref="IOException"/>: reading or writing the files.</item>
@@ -54,7 +62,8 @@ public static class PdfRewriter
     /// If the temporary file cannot be deleted after a failure, the original exception is thrown with the path and
     /// reason in its <see cref="Exception.Data"/> under <see cref="TemporaryFileNotDeletedKey"/>.
     /// </summary>
-    public static void Write(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfImageStream> replacements)
+    public static void Write(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfImageStream> replacements,
+        IReadOnlyDictionary<PdfObjectId, PdfPageTransform>? pages = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(inputPdf);
         ArgumentException.ThrowIfNullOrEmpty(outputPdf);
@@ -65,13 +74,18 @@ public static class PdfRewriter
         var streams = replacements.ToDictionary(
             r => new IndirectReference(r.Key.Number, r.Key.Generation),
             r => Prepare(r.Key, r.Value));
+        var scaled = (pages ?? new Dictionary<PdfObjectId, PdfPageTransform>()).ToDictionary(
+            p => new IndirectReference(p.Key.Number, p.Key.Generation),
+            p => PdfPageScaler.Rounded(p.Key, p.Value));
+        foreach (var page in scaled.Keys.Where(streams.ContainsKey))
+            throw new ArgumentException($"Object {page.ObjectNumber} {page.Generation} R is both replaced and a page to scale.", nameof(pages));
 
         // The ".tmp" extension keeps folder watchers away from it.
         var temp = $"{outputPdf}.{Guid.NewGuid():N}.tmp";
         try
         {
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
-                WriteAll(inputPdf, output, streams);
+                WriteAll(inputPdf, output, streams, scaled);
             File.Move(temp, outputPdf, overwrite: true);
         }
         catch (Exception ex)
@@ -116,7 +130,8 @@ public static class PdfRewriter
         }
     }
 
-    private static void WriteAll(string inputPdf, Stream output, Dictionary<IndirectReference, Replacement> streams)
+    private static void WriteAll(string inputPdf, Stream output, Dictionary<IndirectReference, Replacement> streams,
+        Dictionary<IndirectReference, PdfPageTransform> pages)
     {
         using var input = File.OpenRead(inputPdf);
         var version = PdfImageScanner.HeaderVersion(input) ?? throw new InvalidDataException("the file has no %PDF header");
@@ -144,8 +159,9 @@ public static class PdfRewriter
             .ToList();
         foreach (var reference in streams.Keys.Where(r => !references.Contains(r)))
             throw new ArgumentException($"The PDF has no object {reference.ObjectNumber} {reference.Generation} R to replace.");
+        var rewritten = pages.Count > 0 ? ScalePages(structure, references, freed.Keys, pages, streams) : null;
 
-        // Ruling Q18: the new second /ID element, from the first and the replacements in the order they are written.
+        // Ruling Q18: the new second /ID element, from the first and the objects written anew, in the order they are written.
         using var id = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
         if (structure.Trailer.Identifier is { Count: > 0 } identifier) id.AppendData(Bytes(identifier[0]));
 
@@ -159,6 +175,10 @@ public static class PdfRewriter
             if (streams.TryGetValue(reference, out var replacement))
             {
                 WriteReplacement(output, reference, replacement, id);
+            }
+            else if (rewritten != null && rewritten.Objects.TryGetValue(reference, out var body))
+            {
+                WriteRewritten(output, reference, body, id);
             }
             else
             {
@@ -183,7 +203,65 @@ public static class PdfRewriter
             }
             written[reference.ObjectNumber] = (at, reference.Generation);
         }
-        WriteTrailer(output, written, free, structure.Trailer, streams.Count > 0 ? id.GetHashAndReset() : null);
+        foreach (var (reference, data) in rewritten?.Streams ?? [])
+        {
+            var at = output.Position;
+            var dictionary = PdfSyntax.ToBytes(new DictionaryToken(new Dictionary<NameToken, IToken>
+            {
+                [NameToken.Length] = new NumericToken(data.Length),
+            }));
+            id.AppendData(dictionary);
+            id.AppendData(data);
+            WriteStream(output, reference, dictionary, data);
+            written[reference.ObjectNumber] = (at, reference.Generation);
+        }
+        WriteTrailer(output, written, free, structure.Trailer, streams.Count > 0 || rewritten != null ? id.GetHashAndReset() : null);
+    }
+
+    /// <summary>
+    /// What scaling <paramref name="pages"/> writes (<see cref="PdfPageScaler"/>), its new objects numbered after the
+    /// highest number the input uses (in any revision, free or in use, or below its trailer's <c>/Size</c>).
+    /// </summary>
+    private static PdfPageScaler.Result ScalePages(Structure structure, List<IndirectReference> references, IEnumerable<long> freed,
+        Dictionary<IndirectReference, PdfPageTransform> pages, Dictionary<IndirectReference, Replacement> streams)
+    {
+        var existing = references.ToHashSet();
+        foreach (var page in pages.Keys)
+        {
+            if (!existing.Contains(page))
+                throw new ArgumentException($"The PDF has no object {page.ObjectNumber} {page.Generation} R to scale.", nameof(pages));
+            if (Read(structure, page) is not DictionaryToken dictionary || dictionary.Data.ContainsKey("Kids"))
+                throw new ArgumentException($"Object {page.ObjectNumber} {page.Generation} R is not a page.", nameof(pages));
+        }
+        var highest = structure.CrossReferenceTable.Parts.SelectMany(p => p.ObjectOffsets.Keys).Select(r => r.ObjectNumber)
+            .Concat(structure.CrossReferenceTable.ObjectOffsets.Keys.Select(r => r.ObjectNumber))
+            .Concat(freed)
+            .Append(structure.Trailer.Size - 1L)
+            .Max();
+        var result = PdfPageScaler.Prepare(pages, r => existing.Contains(r) ? Read(structure, r) : null, highest + 1);
+        foreach (var reference in result.Objects.Keys.Where(streams.ContainsKey))
+            throw new ArgumentException(
+                $"Object {reference.ObjectNumber} {reference.Generation} R is both replaced and moved with a scaled page.", "replacements");
+        return result;
+    }
+
+    /// <summary>An object written again for a scaled page; its body also goes into <paramref name="id"/>.</summary>
+    private static void WriteRewritten(Stream output, IndirectReference reference, IToken token, IncrementalHash id)
+    {
+        byte[] body;
+        try
+        {
+            body = PdfSyntax.ToBytes(token);
+        }
+        catch (NotSupportedException ex)
+        {
+            throw new NotSupportedException(
+                $"object {reference.ObjectNumber} {reference.Generation} R cannot be written back exactly ({ex.Message})", ex);
+        }
+        id.AppendData(body);
+        Header(output, reference);
+        output.Write(body);
+        Ascii(output, "\nendobj\n");
     }
 
     /// <summary>A replaced object, its data copied from its file; dictionary and data also go into <paramref name="id"/>.</summary>

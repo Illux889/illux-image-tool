@@ -319,15 +319,17 @@ internal static class TestPdfs
     /// for object 4 points one byte into the header), or, with null text, where it first appears in the file (inside
     /// another object).
     /// </summary>
-    public static string Classic(string dir, string name, params (int Number, string? Text)[] objects)
-    {
-        List<(int Number, string? Text)> all =
+    public static string Classic(string dir, string name, params (int Number, string? Text)[] objects) =>
+        ClassicFile(dir, name,
         [
             (1, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj"),
             (2, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj"),
             (3, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>\nendobj"),
             .. objects,
-        ];
+        ]);
+
+    private static string ClassicFile(string dir, string name, List<(int Number, string? Text)> all)
+    {
         var file = new StringBuilder("%PDF-1.4\n%âãÏÓ\n");
         var offsets = new Dictionary<int, int>();
         foreach (var (number, text) in all.Where(o => o.Text != null))
@@ -351,6 +353,18 @@ internal static class TestPdfs
         File.WriteAllBytes(path, Encoding.Latin1.GetBytes(file.ToString()));
         return path;
     }
+
+    /// <summary>
+    /// A hand-built PDF 1.4 with a classic table and no <c>/Info</c>: object k (from 1) has the body
+    /// <paramref name="bodies"/>[k − 1] (Latin-1 PDF syntax; <see cref="StreamBody"/> writes a stream), object 1 is the
+    /// catalog.
+    /// </summary>
+    public static string Bodies(string dir, string name, params string[] bodies) =>
+        ClassicFile(dir, name, bodies.Select((body, i) => (i + 1, (string?)$"{i + 1} 0 obj\n{body}\nendobj")).ToList());
+
+    /// <summary>A stream object's body: <c>&lt;&lt; entries /Length n &gt;&gt;</c> and the data (Latin-1).</summary>
+    public static string StreamBody(string entries, string data) =>
+        $"<< {entries}{(entries.Length > 0 ? " " : "")}/Length {data.Length} >>\nstream\n{data}\nendstream";
 
     /// <summary>Writes one stream object and returns its number.</summary>
     public static int WriteStream(PdfObjectWriter pdf, string entries, byte[] data)
