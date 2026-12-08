@@ -325,6 +325,19 @@ public sealed class BatchTests : IDisposable
     }
 
     [Fact]
+    public async Task Batch_WriteResult_PdfWithoutImages_RightSize_IsReady()
+    {
+        var pdf = TestPdfs.NoImages(Path.Combine(_dir, "in"), "card.pdf"); // A4
+        var log = new StringWriter();
+
+        var status = await Run([pdf], Out, log, WithResult(new PageSize(210, 297, 1)));
+
+        Assert.Equal(Status.Ok, status);
+        Assert.Equal("READY", ResultOf("card").Element("status")!.Value);
+        Assert.Equal("card.pdf: READY: no images found", LogLines(log)[0]);
+    }
+
+    [Fact]
     public async Task Batch_WithoutNewParameters_NoResultFile_LogUnchanged()
     {
         var inputs = new[] { Jpeg("a.jpg", ppi: 300), Jpeg("b.jpg", ppi: null), Corrupt("c.jpg") };

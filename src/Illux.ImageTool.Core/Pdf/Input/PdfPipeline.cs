@@ -96,7 +96,9 @@ public static class PdfPipeline
             // "no images found" only when there are none at all; the warnings above already say what there is.
             if (!warning) messages.Add("no images found");
             CopyOrScale(inputPdf, outputPdf, pages, ct);
-            return new PipelineResult(Status.Warning, messages, outputPdf, new Resolution(0, 0), corrected, finalSize);
+            // With a result file, a PDF without images is not a warning: nothing was left unchecked, so it can be READY.
+            var status = warning || !options.WriteResult ? Status.Warning : Status.Ok;
+            return new PipelineResult(status, messages, outputPdf, new Resolution(0, 0), corrected, finalSize);
         }
 
         // Every image is planned and checked before any is resampled, so a PDF that will fail fails early.

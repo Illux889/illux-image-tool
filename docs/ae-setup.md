@@ -53,7 +53,7 @@ Write each parameter on its own line. They are not case sensitive.
 | `filter=bicubic` | Resampling method, up and down. Also `lanczos` and `mitchell`. Default `bicubic` (Photoshop's plain Bicubic). |
 | `width=200` | Ordered width in mm. Use a decimal point (`200.5`). Comes together with `height`; see "Production status" below. |
 | `height=250` | Ordered height in mm. |
-| `enlarge=1` | Make the page this much bigger (in mm) on every side. More than 0, at most 10. Needs `width` and `height`. |
+| `enlarge=1` | Make the page this much bigger (in mm) on every side, at most 10. Needs `width` and `height`. `enlarge=0`, or no `enlarge` at all, means no enlargement. |
 | `result` | Write a result file with the status for each input file. `width` and `height` switch it on too. |
 
 A PDF input ignores `output=`: it always gives one PDF.
@@ -122,13 +122,13 @@ The ppi of the images is judged at the ordered size, so the usual resolution rul
 
 ### Enlargement
 
-`enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. The rectangles of links and comments on the page move with it (shapes drawn inside them, such as a highlight or ink, may not).
+`enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. Without `enlarge`, or with `enlarge=0`, the page is not enlarged, so one ticket can pass `enlarge=1` or `enlarge=0` from a workflow parameter. The rectangles of links and comments on the page move with it (shapes drawn inside them, such as a highlight or ink, may not).
 
 ### The statuses
 
 | Status | Meaning | Exit code of the file |
 |---|---|---|
-| `READY` | The tool changed nothing and has no warning. | OK |
+| `READY` | The tool changed nothing (apart from the enlargement that was asked for) and has no warning. A PDF without images is not a warning here: it is `READY` when it has the right size. | OK |
 | `FIXED` | The tool corrected something (a page scaled to the order, an image made 8 bit, resampled, made baseline or saved again), or there is a warning (for example no resolution stored in an image). | OK, or Warning when there is a warning |
 | `FAILED` | The file could not be handled: wrong proportions, unreadable, not supported, a colour profile that does not fit the image, a page that cannot be scaled safely. Only the result file is written, no PDF. | Error |
 

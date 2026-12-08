@@ -1040,6 +1040,31 @@ public sealed class PdfPipelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_NoImages_WithResultFile_NothingDone_IsOk()
+    {
+        // With a result file, a PDF the tool only enlarged (as asked) is READY: "no images found" is not a warning then.
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4
+
+        var result = await Run(pdf, Output(), Order(210, 297, 1) with { WriteResult = true });
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal(["no images found"], result.Messages);
+        Assert.False(result.Changed);
+        Assert.Equal(["212 × 299 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_NoImages_WithResultFile_WrongSize_StillChanged()
+    {
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4, ordered a little larger with the same proportions
+
+        var result = await Run(pdf, Output(), Order(212, 299.8) with { WriteResult = true });
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+    }
+
+    [Fact]
     public async Task Run_NoImages_WrongSize_ScaledAndChanged()
     {
         var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4, ordered a little larger with the same proportions

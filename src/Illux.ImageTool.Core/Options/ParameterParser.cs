@@ -59,7 +59,7 @@ public static class ParameterParser
                     height = ParseMillimetres(raw, value, MaxPageMm);
                     break;
                 case "enlarge":
-                    enlarge = ParseMillimetres(raw, value, MaxEnlargeMm);
+                    enlarge = ParseMillimetres(raw, value, MaxEnlargeMm, allowZero: true);
                     break;
                 case "result" when value is null:
                     options = options with { WriteResult = true };
@@ -73,7 +73,8 @@ public static class ParameterParser
         {
             throw new ParameterException("width and height must be given together.");
         }
-        if (enlarge.HasValue && !width.HasValue)
+        // enlarge=0 says "no enlargement" (so a ticket can say it either way); only a real enlargement needs a size.
+        if (enlarge > 0 && !width.HasValue)
         {
             throw new ParameterException("enlarge needs width and height.");
         }
@@ -88,13 +89,15 @@ public static class ParameterParser
     private const double MaxPageMm = 15000;
     private const double MaxEnlargeMm = 10;
 
-    // Millimetres with decimal point or comma; more than 0 and at most max.
-    private static double ParseMillimetres(string raw, string? value, double max)
+    // Millimetres with decimal point or comma; more than 0 (or 0 itself with allowZero) and at most max.
+    private static double ParseMillimetres(string raw, string? value, double max, bool allowZero = false)
     {
         var text = value?.Replace(',', '.');
-        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm) || !(mm > 0 && mm <= max))
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm)
+            || !((mm > 0 || (allowZero && mm == 0)) && mm <= max))
         {
-            throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres above 0 and at most {max.ToString(CultureInfo.InvariantCulture)}.");
+            var lowest = allowZero ? "from 0" : "above 0";
+            throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
         }
         return mm;
     }

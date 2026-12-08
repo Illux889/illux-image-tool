@@ -151,6 +151,24 @@ public class ParameterParserTests
         Assert.Equal(1, options.Page!.EnlargeMm);
     }
 
+    [Theory]
+    [InlineData("enlarge=0")]
+    [InlineData("enlarge=0.0")]
+    [InlineData("enlarge=0,0")]
+    public void Parse_EnlargeZero_MeansNoEnlargement(string enlarge)
+    {
+        var options = ParameterParser.Parse(["width=200", "height=250", enlarge]);
+        Assert.Equal(new PageSize(200, 250, 0), options.Page);
+    }
+
+    [Fact]
+    public void Parse_EnlargeZero_Alone_ChangesNothing()
+    {
+        var options = ParameterParser.Parse(["enlarge=0"]);
+        Assert.Null(options.Page);
+        Assert.False(options.WriteResult);
+    }
+
     [Fact]
     public void Parse_DecimalPointAndComma()
     {
@@ -186,7 +204,7 @@ public class ParameterParserTests
     [InlineData("width=Infinity")]
     [InlineData("height=NaN")]
     [InlineData("width")]
-    [InlineData("enlarge=0")]
+    [InlineData("enlarge=-1")]
     [InlineData("enlarge=10.5")]
     [InlineData("enlarge=NaN")]
     [InlineData("enlarge=Infinity")]

@@ -43,10 +43,12 @@ public static class CliHelp
                                scaled to it if the proportions differ by at most 1 %, otherwise the file
                                fails. Pages are never rotated. The output is always a PDF; images become
                                a one-page PDF of the ordered size with their colour profile unchanged.
-          enlarge=MM           Make the page this much bigger on every side (more than 0, at most 10), for
-                               example 1 turns 200 x 250 mm into 202 x 252 mm. Needs width and height.
+          enlarge=MM           Make the page this much bigger on every side (at most 10), for example 1
+                               turns 200 x 250 mm into 202 x 252 mm. Needs width and height. enlarge=0, or
+                               no enlarge at all, means no enlargement.
           result               Write <input name>.result.xml per file with the status READY, FIXED or FAILED.
                                width and height switch it on too. Without any of these four nothing changes.
+                               With it, a PDF without images is not a warning, so it can be READY.
 
         8bit, resample and baseline are the operations. If none of them is given, all three run.
         As soon as one is given, only the named ones run. The other parameters never switch an
