@@ -1055,6 +1055,53 @@ public sealed class PdfPipelineTests : IDisposable
         Assert.Equal(File.ReadAllBytes(pdf), File.ReadAllBytes(Output()));
     }
 
+    [Theory]
+    [InlineData("ai-name", "Illustrator files are not supported")]
+    [InlineData("signed", "signed PDFs are not supported")]
+    [InlineData("illustrator", "Illustrator files are not supported")]
+    [InlineData("encrypted", "encrypted PDFs are not supported")]
+    public async Task Run_Refusal_KeepsItsMessage_EvenWhenPagesCannotBeRead(string kind, string expected)
+    {
+        // The page has no usable size, so the page check fails too; the existing refusal still wins.
+        string[] bodies =
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 10 10 20 20 re f"),
+        ];
+        var pdf = kind switch
+        {
+            "ai-name" => TestPdfs.Bodies(In, "art.ai", bodies),
+            "signed" => TestPdfs.Bodies(In, "signed.pdf",
+                [.. bodies, "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 30] /Contents <00> >>"]),
+            "illustrator" => TestPdfs.Bodies(In, "ai-content.pdf", [.. bodies, "<< /AIPrivateData1 (x) >>"]),
+            _ => TestPdfs.Encrypted(In, "enc.pdf"),
+        };
+
+        var without = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output()));
+        var with = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250, 1)));
+
+        Assert.Equal(expected, without.Message);
+        Assert.Equal(expected, with.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_PagesCannotBeRead_PageErrorAfterTheScan()
+    {
+        var pdf = TestPdfs.Bodies(In, "nosize.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 10 10 20 20 re f"));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("the PDF could not be read (page 1 has no usable size)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
     [Fact]
     public async Task Run_WithoutPage_NoFinalSize()
     {

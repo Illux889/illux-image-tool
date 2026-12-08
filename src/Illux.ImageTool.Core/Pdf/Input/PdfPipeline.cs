@@ -72,7 +72,7 @@ public static class PdfPipeline
     private static async Task<PipelineResult> RunCoreAsync(string inputPdf, string outputPdf, ProcessingOptions options, CancellationToken ct)
     {
         // With an ordered page size, the images are judged at the size they are drawn at after scaling to the order.
-        var sizing = options.Page is { } order ? PdfPageScaling.Plan(inputPdf, order) : null;
+        var sizing = options.Page is { } order ? PlanPages(inputPdf, order) : null;
         var scan = PdfImageScanner.Scan(inputPdf, sizing?.OrderFactors);
         sizing?.Check(scan);
         var pages = sizing?.Transforms ?? new Dictionary<PdfObjectId, PdfPageTransform>();
@@ -134,6 +134,24 @@ public static class PdfPipeline
         var finals = jobs.Select(j => j.Result?.FinalResolution ?? j.Plan.FinalResolution).ToList();
         var lowest = new Resolution(finals.Min(r => r.X), finals.Min(r => r.Y));
         return new PipelineResult(warning ? Status.Warning : Status.Ok, messages, outputPdf, lowest, changed, finalSize);
+    }
+
+    /// <summary>
+    /// <see cref="PdfPageScaling.Plan"/>; when the pages cannot be read, the file is first scanned (without factors) so
+    /// that an existing refusal (<c>.ai</c> name, signed, Illustrator content, encrypted) keeps its own message; otherwise
+    /// the page error is thrown.
+    /// </summary>
+    private static PdfPageScaling PlanPages(string inputPdf, PageSize order)
+    {
+        try
+        {
+            return PdfPageScaling.Plan(inputPdf, order);
+        }
+        catch (UnsupportedImageException)
+        {
+            PdfImageScanner.Scan(inputPdf);
+            throw;
+        }
     }
 
     /// <summary>
