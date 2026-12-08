@@ -540,6 +540,18 @@ public sealed class PdfImageWriterTests : IDisposable
     }
 
     [Fact]
+    public void Write_StrictProfile_MismatchedProfile_Throws()
+    {
+        var path = TestImages.Write(_dir, "g.jpg", 64, 48, ColorSpace.Gray, 8, 200, icc: TestImages.SrgbIcc);
+        var pdf = Path.Combine(_dir, "g.pdf");
+
+        var ex = Assert.Throws<UnsupportedImageException>(() => PdfImageWriter.Write(path, new Resolution(200, 200), pdf, strictProfile: true));
+
+        Assert.Equal("the image's colour profile does not match its colours, so it cannot go into the PDF unchanged", ex.Message);
+        Assert.False(File.Exists(pdf));
+    }
+
+    [Fact]
     public void WriteAtSize_Orientation6_DisplayedPageIsTheGivenSize()
     {
         // 300 × 200 px stored, turned a quarter by EXIF 6: displayed portrait, so a 100 × 150 mm page.

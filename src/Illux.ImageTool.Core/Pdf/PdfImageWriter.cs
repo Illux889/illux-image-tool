@@ -28,9 +28,11 @@ public static class PdfImageWriter
     /// <summary>
     /// Writes <paramref name="pdfPath"/>: one page of (pixels / ppi × 72) points showing the image of
     /// <paramref name="imagePath"/>. A colour profile that does not match the image's colours is left out (device
-    /// colour space). On any exception the partial PDF is deleted and the exception rethrown.
+    /// colour space), or with <paramref name="strictProfile"/> throws <see cref="UnsupportedImageException"/> as
+    /// <see cref="WriteAtSize"/> does (with a result file, design spec 6.4). On any exception the partial PDF is deleted
+    /// and the exception rethrown.
     /// </summary>
-    public static void Write(string imagePath, Resolution resolution, string pdfPath)
+    public static void Write(string imagePath, Resolution resolution, string pdfPath, bool strictProfile = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(imagePath);
         ArgumentNullException.ThrowIfNull(resolution);
@@ -38,7 +40,7 @@ public static class PdfImageWriter
         if (!IsPositive(resolution.X) || !IsPositive(resolution.Y))
             throw new ArgumentOutOfRangeException(nameof(resolution), resolution, "Resolution must be positive.");
 
-        WriteDocument(imagePath, pdfPath, strictProfile: false,
+        WriteDocument(imagePath, pdfPath, strictProfile,
             image => (image.Width / resolution.X * 72, image.Height / resolution.Y * 72));
     }
 

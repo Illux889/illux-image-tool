@@ -432,6 +432,28 @@ public sealed class BatchTests : IDisposable
     }
 
     [Fact]
+    public async Task Batch_OutputPdf_MismatchedProfile_FailedWithResult_DeviceColoursWithout()
+    {
+        // An RGB profile in a greyscale JPEG cannot go into the PDF unchanged. Without a result file the PDF is written
+        // with device colours as in 0.3.x; with one, that would be a READY file whose colours changed, so it fails.
+        var input = TestImages.Write(Path.Combine(_dir, "in"), "g.jpg", 60, 40, ColorSpace.Gray, 8, 300, icc: TestImages.SrgbIcc);
+        var pdfOnly = ProcessingOptions.Default with { Output = OutputMode.Pdf };
+
+        var log = new StringWriter();
+        Assert.Equal(Status.Ok, await Run([input], Out, log, pdfOnly));
+        Assert.Equal(["g.pdf"], OutNames());
+        Assert.DoesNotContain("/ICCBased", System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(Path.Combine(Out, "g.pdf"))));
+
+        Directory.Delete(Out, true);
+        log = new StringWriter();
+        Assert.Equal(Status.Error, await Run([input], Out, log, pdfOnly with { WriteResult = true }));
+        Assert.Equal(["g.result.xml"], OutNames());
+        Assert.Equal("FAILED", ResultOf("g").Element("status")!.Value);
+        Assert.Equal("ERROR: g.jpg: FAILED: the image's colour profile does not match its colours, so it cannot go into the PDF unchanged",
+            LogLines(log)[0]);
+    }
+
+    [Fact]
     public async Task Batch_WriteResult_SameBaseName_SecondIsError_FirstResultKept()
     {
         var inputs = new[]

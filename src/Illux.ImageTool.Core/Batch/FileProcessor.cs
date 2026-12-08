@@ -112,7 +112,10 @@ public static class FileProcessor
             if (wantPdf && !toPage)
             {
                 ct.ThrowIfCancellationRequested();
-                await Task.Run(() => PdfImageWriter.Write(tempImage, result.FinalResolution, tempPdf), ct).ConfigureAwait(false);
+                // With a result file a profile that cannot go in unchanged fails the file (design spec 6.4): a READY
+                // PDF must not have other colours. Without one the PDF gets device colours, as in 0.3.x.
+                await Task.Run(() => PdfImageWriter.Write(tempImage, result.FinalResolution, tempPdf, strictProfile: options.WriteResult), ct)
+                    .ConfigureAwait(false);
                 messages.Add("PDF 1.6 written");
             }
 
