@@ -122,7 +122,7 @@ The ppi of the images is judged at the ordered size, so the usual resolution rul
 
 ### Enlargement
 
-`enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. Links and comments on the page move with it.
+`enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. The rectangles of links and comments on the page move with it (shapes drawn inside them, such as a highlight or ink, may not).
 
 ### The statuses
 
@@ -136,7 +136,7 @@ The task still ends with the worst of its files, as before.
 
 ### The result file
 
-For each input file the tool writes `<input name without extension>.result.xml` in the output folder, also when the file failed. `card.jpg` gives `card.pdf` and `card.result.xml`. Example:
+For each input file the tool writes `<input name without extension>.result.xml` in the output folder, also when the file failed. `card.jpg` gives `card.pdf` and `card.result.xml`. Example, for a PDF of 199.0 × 248.1 mm ordered as 200 × 250 mm with `enlarge=1` (so the PDF becomes 202 × 252 mm):
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -154,7 +154,7 @@ For each input file the tool writes `<input name without extension>.result.xml` 
 |---|---|
 | `status` | `READY`, `FIXED` or `FAILED`. |
 | `input` | The name of the input file. |
-| `output` | The name of the PDF. Empty when the file failed. |
+| `output` | The name of the first output file: the PDF when `width` and `height` are given. Empty when the file failed. |
 | `details` | All messages of the file, separated by `; `, as in the task log. |
 | `ordered` | The ordered size. Empty when the ticket has no `width` and `height`. |
 | `size` | The size of the PDF after the tool's work, or `several sizes` when its pages differ. Empty when it is not known (for example when the file failed). |
