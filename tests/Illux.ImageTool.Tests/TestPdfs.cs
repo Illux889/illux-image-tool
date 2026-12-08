@@ -32,6 +32,33 @@ internal static class TestPdfs
             return [new PageSpec(pageWidth, pageHeight, $"q {matrix} cm /Im0 Do Q", $"/Im0 {image} 0 R")];
         });
 
+    /// <summary>
+    /// One page of <paramref name="widthCm"/> × <paramref name="heightCm"/> (its MediaBox) with the image drawn over it,
+    /// and further page dictionary entries <paramref name="pageEntries"/> (e.g. <c>" /Rotate 90"</c>).
+    /// </summary>
+    public static string OnePageWith(string dir, string name, string imagePath, double widthCm, double heightCm, string pageEntries) =>
+        Write(dir, name, "1.4", pdf => [FullPage(WriteImage(pdf, Encode(imagePath)), widthCm, heightCm) with { MoreEntries = pageEntries }]);
+
+    /// <summary>
+    /// One page of <paramref name="widthCm"/> × <paramref name="heightCm"/> with the image drawn over it, whose drawing
+    /// has one <c>Q</c> more than <c>q</c>, followed by a filled rectangle. The extra <c>Q</c> is in the page's own
+    /// content, or with <paramref name="inForm"/> inside a form XObject the page draws the image through (where the
+    /// form's own state isolates it).
+    /// </summary>
+    public static string WithExtraRestore(string dir, string name, string imagePath, double widthCm, double heightCm, bool inForm = false) =>
+        Write(dir, name, "1.4", pdf =>
+        {
+            var image = WriteImage(pdf, Encode(imagePath));
+            double w = widthCm * PointsPerCm, h = heightCm * PointsPerCm;
+            var draw = $"q {N(w)} 0 0 {N(h)} 0 0 cm";
+            if (!inForm)
+                return [new PageSpec(w, h, $"{draw} /Im0 Do Q Q 0 0 1 rg 10 10 20 20 re f", $"/Im0 {image} 0 R")];
+            var form = pdf.Reserve();
+            pdf.WriteStream(form, $"/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im0 {image} 0 R >> >>",
+                o => o.Write("/Im0 Do Q"u8));
+            return [new PageSpec(w, h, $"{draw} /Fm0 Do Q 0 0 1 rg 10 10 20 20 re f", $"/Fm0 {form} 0 R")];
+        });
+
     /// <summary>16 bit samples need PDF 1.5; a lower requested version is raised to it.</summary>
     private static string MinVersion(string version, string imagePath)
     {
@@ -319,15 +346,17 @@ internal static class TestPdfs
     /// for object 4 points one byte into the header), or, with null text, where it first appears in the file (inside
     /// another object).
     /// </summary>
-    public static string Classic(string dir, string name, params (int Number, string? Text)[] objects)
-    {
-        List<(int Number, string? Text)> all =
+    public static string Classic(string dir, string name, params (int Number, string? Text)[] objects) =>
+        ClassicFile(dir, name,
         [
             (1, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj"),
             (2, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj"),
             (3, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> >>\nendobj"),
             .. objects,
-        ];
+        ]);
+
+    private static string ClassicFile(string dir, string name, List<(int Number, string? Text)> all)
+    {
         var file = new StringBuilder("%PDF-1.4\n%âãÏÓ\n");
         var offsets = new Dictionary<int, int>();
         foreach (var (number, text) in all.Where(o => o.Text != null))
@@ -351,6 +380,18 @@ internal static class TestPdfs
         File.WriteAllBytes(path, Encoding.Latin1.GetBytes(file.ToString()));
         return path;
     }
+
+    /// <summary>
+    /// A hand-built PDF 1.4 with a classic table and no <c>/Info</c>: object k (from 1) has the body
+    /// <paramref name="bodies"/>[k − 1] (Latin-1 PDF syntax; <see cref="StreamBody"/> writes a stream), object 1 is the
+    /// catalog.
+    /// </summary>
+    public static string Bodies(string dir, string name, params string[] bodies) =>
+        ClassicFile(dir, name, bodies.Select((body, i) => (i + 1, (string?)$"{i + 1} 0 obj\n{body}\nendobj")).ToList());
+
+    /// <summary>A stream object's body: <c>&lt;&lt; entries /Length n &gt;&gt;</c> and the data (Latin-1).</summary>
+    public static string StreamBody(string entries, string data) =>
+        $"<< {entries}{(entries.Length > 0 ? " " : "")}/Length {data.Length} >>\nstream\n{data}\nendstream";
 
     /// <summary>Writes one stream object and returns its number.</summary>
     public static int WriteStream(PdfObjectWriter pdf, string entries, byte[] data)

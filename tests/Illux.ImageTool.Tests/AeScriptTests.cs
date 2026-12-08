@@ -222,6 +222,30 @@ public sealed class AeScriptTests : AppRootTestBase
         Assert.Equal(["a.pdf"], Directory.GetFileSystemEntries(Out).Select(p => Path.GetFileName(p)!).ToArray());
     }
 
+    [WindowsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Bat_PassesPageParameters(bool quoted)
+    {
+        // 2362 × 2953 px at 300 ppi: 200 × 250 mm, the ordered size; enlarged by 1 mm a side to 202 × 252 mm.
+        Directory.CreateDirectory(In);
+        var a = Path.Combine(In, "a.jpg");
+        using (var image = new MagickImage(MagickColors.SkyBlue, 2362, 2953))
+        {
+            image.Density = new Density(300, 300, DensityUnit.PixelsPerInch);
+            image.Write(a, MagickFormat.Jpeg);
+        }
+
+        var (exit, output) = Run(Script("IlluxImageTool.bat"), [a, Out, "width=200", "height=250", "enlarge=1"], quoted);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("a.jpg: READY: ", output);
+        Assert.Equal(["a.pdf", "a.result.xml"], Directory.GetFileSystemEntries(Out).Select(p => Path.GetFileName(p)!).Order().ToArray());
+        var root = System.Xml.Linq.XDocument.Load(Path.Combine(Out, "a.result.xml")).Root!;
+        Assert.Equal("200 × 250 mm", root.Element("ordered")!.Value);
+        Assert.Equal("202 × 252 mm", root.Element("size")!.Value);
+    }
+
     [WindowsFact]
     public void Bat_ResampleWithoutPpi_DoesNotSwallowNextParam()
     {

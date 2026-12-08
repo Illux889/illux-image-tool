@@ -795,6 +795,403 @@ public sealed class PdfPipelineTests : IDisposable
         Assert.Equal("the PDF file ended while an object was copied", ex.Message);
     }
 
+    // ---- page size: check, scale to the order, enlarge (design 6.3) ----
+
+    private static ProcessingOptions Order(double widthMm, double heightMm, double enlargeMm = 0) =>
+        ProcessingOptions.Default with { Page = new PageSize(widthMm, heightMm, enlargeMm) };
+
+    /// <summary>A JPEG that is 300 ppi (rule Small, 250–350) when drawn at 20 × 25 cm, or 25 × 20 cm with <paramref name="landscape"/>.</summary>
+    private string Jpeg300(bool landscape = false) =>
+        landscape ? Jpeg("land300.jpg", 2953, 2362) : Jpeg("port300.jpg", 2362, 2953);
+
+    /// <summary>Each page's displayed size as <see cref="PageSizing.Mm"/> writes it.</summary>
+    private static string[] PageSizes(string pdf) => PdfPages.Read(pdf).Select(p =>
+    {
+        var box = p.Geometry.Measured;
+        var (w, h) = ((box.X1 - box.X0) * p.Geometry.UserUnit * PageSizing.MmPerPoint, (box.Y1 - box.Y0) * p.Geometry.UserUnit * PageSizing.MmPerPoint);
+        return p.Geometry.Rotate is 90 or 270 ? PageSizing.Mm(h, w) : PageSizing.Mm(w, h);
+    }).ToArray();
+
+    private static string[] PageChanges(PipelineResult result) =>
+        result.Messages.Where(m => System.Text.RegularExpressions.Regex.IsMatch(m, @"^page \d+: \d")).ToArray();
+
+    [Fact]
+    public async Task Run_RightSize_NoImageChange_NotChanged()
+    {
+        var pdf = TestPdfs.OnePage(In, "right.pdf", Jpeg300(), 20, 25);
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.Equal("no change needed", result.Messages[^1]);
+        Assert.Empty(PageChanges(result));
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(File.ReadAllBytes(pdf), File.ReadAllBytes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_WrongSize_ScaledAndChanged()
+    {
+        var pdf = TestPdfs.OnePage(In, "wrong.pdf", Jpeg300(), 19.9, 24.81);
+        var id = PdfImageScanner.Scan(pdf).Images.Single().Image;
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal("page 1: 199.0 × 248.1 mm → 200 × 250 mm", result.Messages[0]);
+        Assert.Single(PageChanges(result));
+        Assert.DoesNotContain("no change needed", result.Messages);
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(["200 × 250 mm"], PageSizes(Output()));
+        var image = Assert.Single(PdfImageScanner.Scan(Output()).Images);
+        Assert.Equal(20, image.WidthCm, 0.001);
+        Assert.Equal(25, image.HeightCm, 0.001);
+        Assert.Equal((2362, 2953), Size(Output(), id)); // 300 ppi at the ordered size: not resampled
+    }
+
+    [Fact]
+    public async Task Run_Enlarge_NotChanged_PageEnlarged()
+    {
+        var pdf = TestPdfs.OnePage(In, "enlarge.pdf", Jpeg300(), 20, 25);
+
+        var result = await Run(pdf, Output(), Order(200, 250, 1));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.Empty(PageChanges(result));
+        Assert.Equal("no change needed", result.Messages[^1]);
+        Assert.Equal("202 × 252 mm", result.FinalSize);
+        Assert.Equal(["202 × 252 mm"], PageSizes(Output()));
+        var image = Assert.Single(PdfImageScanner.Scan(Output()).Images);
+        Assert.Equal(20.2, image.WidthCm, 0.001);
+        Assert.Equal(25.2, image.HeightCm, 0.001);
+    }
+
+    [Fact]
+    public async Task Run_PpiJudgedAtOrderedSize()
+    {
+        // Exactly 250 ppi (the Small rule's lower edge) on a page within 0.5 mm of the order. Enlarged by 1 mm a side
+        // it is drawn at about 247.6 ppi, which would be resampled; the ppi is judged at the ordered size, so it is not.
+        var jpeg = Jpeg("edge.jpg", 1969, 2461);
+        var pdf = TestPdfs.OnePage(In, "edge.pdf", jpeg, Cm(1969, 250), Cm(2461, 250));
+        var id = PdfImageScanner.Scan(pdf).Images.Single().Image;
+
+        var result = await Run(pdf, Output(), Order(200, 250, 1));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.DoesNotContain(result.Messages, m => m.Contains("ppi (rule"));
+        Assert.Equal(250, result.FinalResolution.X, 0.01);
+        Assert.Equal((1969, 2461), Size(Output(), id));
+        Assert.Equal(["202 × 252 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_Turned_Fails()
+    {
+        var pdf = TestPdfs.OnePage(In, "turned.pdf", Jpeg("t.jpg"), 25, 20);
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("page 1 is 250.0 × 200.0 mm, ordered 200 × 250 mm: proportions differ, not scaled", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_OnePageOfThreeWrong_OnlyThatPageScaled()
+    {
+        var jpeg = Jpeg300();
+        var pdf = TestPdfs.Pages(In, "three.pdf", (jpeg, 20, 25), (jpeg, 19.9, 24.81), (jpeg, 20, 25));
+        var before = PdfPages.Read(pdf);
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.True(result.Changed);
+        Assert.Equal(["page 2: 199.0 × 248.1 mm → 200 × 250 mm"], PageChanges(result));
+        Assert.Equal("page 2: 199.0 × 248.1 mm → 200 × 250 mm", result.Messages[0]);
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(["200 × 250 mm", "200 × 250 mm", "200 × 250 mm"], PageSizes(Output()));
+        var after = PdfPages.Read(Output());
+        Assert.Equal(before[0].Geometry, after[0].Geometry); // untouched pages keep their boxes exactly
+        Assert.Equal(before[2].Geometry, after[2].Geometry);
+        Assert.All(PdfImageScanner.Scan(Output()).Images, i => Assert.Equal((20.0, 25.0), (Math.Round(i.WidthCm, 2), Math.Round(i.HeightCm, 2))));
+    }
+
+    [Fact]
+    public async Task Run_OnePageOfThreeTurned_WholeFileFails()
+    {
+        var jpeg = Jpeg("t.jpg");
+        var pdf = TestPdfs.Pages(In, "three.pdf", (jpeg, 20, 25), (jpeg, 25, 20), (jpeg, 19.9, 24.81));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("page 2 is 250.0 × 200.0 mm, ordered 200 × 250 mm: proportions differ, not scaled", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_TwoPagesTurned_FailuresJoined()
+    {
+        var jpeg = Jpeg("t.jpg");
+        var pdf = TestPdfs.Pages(In, "two.pdf", (jpeg, 25, 20), (jpeg, 20, 25), (jpeg, 30, 20));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("page 1 is 250.0 × 200.0 mm, ordered 200 × 250 mm: proportions differ, not scaled; " +
+                     "page 3 is 300.0 × 200.0 mm, ordered 200 × 250 mm: proportions differ, not scaled", ex.Message);
+    }
+
+    [Fact]
+    public async Task Run_Rotate90Page_RightSize_Ready()
+    {
+        // MediaBox 250 × 200 mm turned by /Rotate 90: displayed 200 × 250 mm, as ordered.
+        var pdf = TestPdfs.OnePageWith(In, "rot.pdf", Jpeg300(landscape: true), 25, 20, " /Rotate 90");
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(File.ReadAllBytes(pdf), File.ReadAllBytes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_Rotate90Page_Enlarged_PerDisplayedSide()
+    {
+        var pdf = TestPdfs.OnePageWith(In, "rot.pdf", Jpeg300(landscape: true), 25, 20, " /Rotate 90");
+
+        var result = await Run(pdf, Output(), Order(200, 250, 1));
+
+        Assert.False(result.Changed);
+        Assert.Equal("202 × 252 mm", result.FinalSize);
+        Assert.Equal(["202 × 252 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_Rotate90Page_WrongSize_ScaledAlongItsOwnAxes()
+    {
+        // MediaBox 248.1 × 199.0 mm turned by /Rotate 90: displayed 199.0 × 248.1 mm. Its displayed width (the MediaBox's
+        // height) goes to 200 mm and its displayed height (the MediaBox's width) to 250 mm; /Rotate stays.
+        var pdf = TestPdfs.OnePageWith(In, "rot.pdf", Jpeg300(landscape: true), 24.81, 19.9, " /Rotate 90");
+        var id = PdfImageScanner.Scan(pdf).Images.Single().Image;
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal(["page 1: 199.0 × 248.1 mm → 200 × 250 mm"], PageChanges(result));
+        Assert.Equal("200 × 250 mm", result.FinalSize);
+        Assert.Equal(["200 × 250 mm"], PageSizes(Output()));
+        var page = Assert.Single(PdfPages.Read(Output())).Geometry;
+        Assert.Equal(90, page.Rotate);
+        Assert.Equal(250, (page.Measured.X1 - page.Measured.X0) * PageSizing.MmPerPoint, 0.01);
+        Assert.Equal(200, (page.Measured.Y1 - page.Measured.Y0) * PageSizing.MmPerPoint, 0.01);
+        var image = Assert.Single(PdfImageScanner.Scan(Output()).Images); // in the page's own (unturned) space
+        Assert.Equal(25, image.WidthCm, 0.001);
+        Assert.Equal(20, image.HeightCm, 0.001);
+        Assert.Equal((2953, 2362), Size(Output(), id)); // 300 ppi at the ordered size: not resampled
+    }
+
+    [Fact]
+    public async Task Run_ImpossibleTrailerSize_NeedsScaling_CouldNotBeRead()
+    {
+        var pdf = TestPdfs.OnePage(In, "size.pdf", Jpeg300(), 19.9, 24.81);
+        var text = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(pdf));
+        var at = text.LastIndexOf("/Size ", StringComparison.Ordinal) + "/Size ".Length;
+        File.WriteAllBytes(pdf, System.Text.Encoding.Latin1.GetBytes(text[..at] + "10000000" + text[text.IndexOf(' ', at)..]));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("the PDF could not be read (trailer /Size 10000000 is above the PDF limit of 8388607 objects)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_ContentThatCannotBeJoined_NeedsScaling_CouldNotBeRead()
+    {
+        var pdf = TestPdfs.Bodies(In, "hex.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Resources << >> /Contents [4 0 R 5 0 R] >>",
+            TestPdfs.StreamBody("", "0 0 1 rg"),
+            TestPdfs.StreamBody("/Filter /ASCIIHexDecode", "3130203130203230203230207265206620>"));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(212, 299.8)));
+
+        Assert.Equal("the PDF could not be read (page object 3 0 R: its content stream 2 has a filter other than " +
+                     "FlateDecode, so it cannot be joined)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_NoImages_StillScaled()
+    {
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4
+
+        var result = await Run(pdf, Output(), Order(210, 297, 1));
+
+        Assert.Equal(Status.Warning, result.Status);
+        Assert.Equal(["no images found"], result.Messages);
+        Assert.False(result.Changed);
+        Assert.Equal("212 × 299 mm", result.FinalSize);
+        Assert.Equal(["212 × 299 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_NoImages_WithResultFile_NothingDone_IsOk()
+    {
+        // With a result file, a PDF the tool only enlarged (as asked) is READY: "no images found" is not a warning then.
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4
+
+        var result = await Run(pdf, Output(), Order(210, 297, 1) with { WriteResult = true });
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal(["no images found"], result.Messages);
+        Assert.False(result.Changed);
+        Assert.Equal(["212 × 299 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_NoImages_WithResultFile_WrongSize_StillChanged()
+    {
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4, ordered a little larger with the same proportions
+
+        var result = await Run(pdf, Output(), Order(212, 299.8) with { WriteResult = true });
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+    }
+
+    [Fact]
+    public async Task Run_NoImages_WrongSize_ScaledAndChanged()
+    {
+        var pdf = TestPdfs.NoImages(In, "none.pdf"); // A4, ordered a little larger with the same proportions
+
+        var result = await Run(pdf, Output(), Order(212, 299.8));
+
+        Assert.True(result.Changed);
+        Assert.Equal(["page 1: 210.0 × 297.0 mm → 212 × 299.8 mm", "no images found"], result.Messages);
+        Assert.Equal(["212 × 299.8 mm"], PageSizes(Output()));
+    }
+
+    [Fact]
+    public async Task Run_PagesOfDifferentFinalSizes_SeveralSizes()
+    {
+        // Both within 0.5 mm of the order, without enlargement: each keeps its own size.
+        var jpeg = Jpeg300();
+        var pdf = TestPdfs.Pages(In, "sizes.pdf", (jpeg, 20, 25), (jpeg, 20.03, 25));
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.False(result.Changed);
+        Assert.Equal("several sizes", result.FinalSize);
+    }
+
+    [Fact]
+    public async Task Run_WrongSizeAndImageResampled_BothReported()
+    {
+        // 100 ppi at the ordered size: resampled to 300 ppi; the page change comes first.
+        var pdf = TestPdfs.OnePage(In, "both.pdf", Jpeg("low.jpg", 787, 984), 19.9, 24.81);
+        var id = PdfImageScanner.Scan(pdf).Images.Single().Image;
+
+        var result = await Run(pdf, Output(), Order(200, 250, 1));
+
+        Assert.True(result.Changed);
+        Assert.Equal("page 1: 199.0 × 248.1 mm → 200 × 250 mm", result.Messages[0]);
+        Assert.Contains(result.Messages, m => m.StartsWith("page 1, image 1: ", StringComparison.Ordinal) && m.Contains("→300 ppi (rule \"Small\""));
+        Assert.Equal(["202 × 252 mm"], PageSizes(Output()));
+        Assert.Equal((2362, 2953), Size(Output(), id));
+        var image = Assert.Single(PdfImageScanner.Scan(Output()).Images);
+        Assert.Equal(20.2, image.WidthCm, 0.001);
+        Assert.Equal(25.2, image.HeightCm, 0.001);
+    }
+
+    [Fact]
+    public async Task Run_UnbalancedRestore_NeedsScaling_Fails()
+    {
+        // An extra Q at page level would end the scaling's "q … cm" early: the rest of the page would be drawn unscaled.
+        var pdf = TestPdfs.WithExtraRestore(In, "extra.pdf", Jpeg300(), 19.9, 24.81);
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("page 1: its drawing cannot be scaled safely", ex.Message);
+        Assert.Empty(OutNames());
+        var enlarged = await Assert.ThrowsAsync<UnsupportedImageException>(() =>
+            Run(TestPdfs.WithExtraRestore(In, "extra-right.pdf", Jpeg300(), 20, 25), Output(), Order(200, 250, 1)));
+        Assert.Equal("page 1: its drawing cannot be scaled safely", enlarged.Message);
+    }
+
+    [Fact]
+    public async Task Run_UnbalancedRestore_RightSize_RunsNormally()
+    {
+        var pdf = TestPdfs.WithExtraRestore(In, "extra.pdf", Jpeg300(), 20, 25);
+
+        var result = await Run(pdf, Output(), Order(200, 250));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.Equal(File.ReadAllBytes(pdf), File.ReadAllBytes(Output()));
+    }
+
+    [Theory]
+    [InlineData("ai-name", "Illustrator files are not supported")]
+    [InlineData("signed", "signed PDFs are not supported")]
+    [InlineData("illustrator", "Illustrator files are not supported")]
+    [InlineData("encrypted", "encrypted PDFs are not supported")]
+    public async Task Run_Refusal_KeepsItsMessage_EvenWhenPagesCannotBeRead(string kind, string expected)
+    {
+        // The page has no usable size, so the page check fails too; the existing refusal still wins.
+        string[] bodies =
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 10 10 20 20 re f"),
+        ];
+        var pdf = kind switch
+        {
+            "ai-name" => TestPdfs.Bodies(In, "art.ai", bodies),
+            "signed" => TestPdfs.Bodies(In, "signed.pdf",
+                [.. bodies, "<< /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 10 20 30] /Contents <00> >>"]),
+            "illustrator" => TestPdfs.Bodies(In, "ai-content.pdf", [.. bodies, "<< /AIPrivateData1 (x) >>"]),
+            _ => TestPdfs.Encrypted(In, "enc.pdf"),
+        };
+
+        var without = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output()));
+        var with = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250, 1)));
+
+        Assert.Equal(expected, without.Message);
+        Assert.Equal(expected, with.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_PagesCannotBeRead_PageErrorAfterTheScan()
+    {
+        var pdf = TestPdfs.Bodies(In, "nosize.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 0 0] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 10 10 20 20 re f"));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), Order(200, 250)));
+
+        Assert.Equal("the PDF could not be read (page 1 has no usable size)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_WithoutPage_NoFinalSize()
+    {
+        var pdf = TestPdfs.OnePage(In, "fine.pdf", Jpeg("fine.jpg"), Cm(60, 300), Cm(40, 300));
+
+        var result = await Run(pdf, Output());
+
+        Assert.Null(result.FinalSize);
+    }
+
     // ---- helpers ----
 
     private static (string Entries, byte[] Data) JpegEntries(string jpeg, string extra = "")

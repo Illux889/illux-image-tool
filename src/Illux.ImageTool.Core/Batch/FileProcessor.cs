@@ -17,13 +17,17 @@ public enum NamePolicy
 }
 
 /// <param name="Outputs">Final paths of the files written (empty for an Error).</param>
-public sealed record FileResult(string Input, Status Status, IReadOnlyList<string> Messages, IReadOnlyList<string> Outputs);
+/// <param name="Corrected">The pipeline changed something that was asked to be right (<see cref="Imaging.PipelineResult.Changed"/>).</param>
+/// <param name="FinalSize">The final page size when a page size was ordered (<see cref="Imaging.PipelineResult.FinalSize"/>); otherwise null.</param>
+public sealed record FileResult(
+    string Input, Status Status, IReadOnlyList<string> Messages, IReadOnlyList<string> Outputs, bool Corrected = false, string? FinalSize = null);
 
 /// <summary>
 /// Processes one input file into the output folder following the AE output contract (spec 6): the output(s) are
 /// produced in a temporary folder and moved into place only when complete, so a failing file leaves nothing behind.
 /// A PDF (by content, <see cref="SourceImage.IsPdf"/>) goes through <see cref="PdfPipeline"/> and gives exactly one
-/// PDF under its own name, whatever the output mode.
+/// PDF under its own name, whatever the output mode. An image with an ordered page size (<see cref="ProcessingOptions.Page"/>)
+/// goes through <see cref="ImageToPagePdf"/> and gives only a PDF of that size, whatever the output mode.
 /// The temporary folder is next to the destination (R46), except for the macOS folders job (V15, final review C2): it
 /// stages in its private work folder, so nothing in Out can be swapped under it, and moves the outputs into Out with
 /// an exclusive rename.
@@ -68,9 +72,11 @@ public static class FileProcessor
             var baseName = Path.GetFileNameWithoutExtension(inputPath);
             var extension = Path.GetExtension(inputPath);
             // A PDF in gives exactly one PDF out, under its own name, whatever output= says (it takes the image's place).
+            // An image with an ordered page size gives only a PDF of that size (design spec 6.1), whatever output= says.
             var isPdf = SourceImage.IsPdf(inputPath);
-            var wantImage = isPdf || (options.Output is OutputMode.Same or OutputMode.Both);
-            var wantPdf = !isPdf && (options.Output is OutputMode.Pdf or OutputMode.Both);
+            var toPage = !isPdf && options.Page is not null;
+            var wantImage = isPdf || (!toPage && (options.Output is OutputMode.Same or OutputMode.Both));
+            var wantPdf = toPage || (!isPdf && (options.Output is OutputMode.Pdf or OutputMode.Both));
 
             // Names are decided before any work so a clash costs nothing.
             var targetImage = wantImage ? baseName + extension : null;
@@ -95,18 +101,21 @@ public static class FileProcessor
                 LinkGuard.ThrowIfLinkedFolder(tempDir); // R44: nothing is written through a folder swapped for a link
             }
             var tempImage = Path.Combine(tempDir, fileName);
-            var result = isPdf
-                ? await PdfPipeline.RunAsync(inputPath, tempImage, options, ct).ConfigureAwait(false)
+            var tempPdf = Path.Combine(tempDir, baseName + ".pdf");
+            var result = isPdf ? await PdfPipeline.RunAsync(inputPath, tempImage, options, ct).ConfigureAwait(false)
+                : toPage ? await ImageToPagePdf.RunAsync(inputPath, tempDir, tempPdf, options, ct).ConfigureAwait(false)
                 : await ImagePipeline.RunAsync(inputPath, tempImage, options, ct).ConfigureAwait(false);
             if (result.Status == Status.Error)
                 return new FileResult(inputPath, Status.Error, result.Messages, []);
 
             var messages = new List<string>(result.Messages);
-            var tempPdf = Path.Combine(tempDir, baseName + ".pdf");
-            if (wantPdf)
+            if (wantPdf && !toPage)
             {
                 ct.ThrowIfCancellationRequested();
-                await Task.Run(() => PdfImageWriter.Write(tempImage, result.FinalResolution, tempPdf), ct).ConfigureAwait(false);
+                // With a result file a profile that cannot go in unchanged fails the file (design spec 6.4): a READY
+                // PDF must not have other colours. Without one the PDF gets device colours, as in 0.3.x.
+                await Task.Run(() => PdfImageWriter.Write(tempImage, result.FinalResolution, tempPdf, strictProfile: options.WriteResult), ct)
+                    .ConfigureAwait(false);
                 messages.Add("PDF 1.6 written");
             }
 
@@ -117,7 +126,7 @@ public static class FileProcessor
             if (targetPdf is not null) moved.Add(MoveIntoPlace(tempPdf, Path.Combine(outputFolder, targetPdf), overwrite, staged));
 
             foreach (var name in new[] { targetImage, targetPdf }.OfType<string>()) claimedNames.Add(name);
-            return new FileResult(inputPath, result.Status, messages, moved);
+            return new FileResult(inputPath, result.Status, messages, moved, result.Changed, result.FinalSize);
         }
         catch (OperationCanceledException)
         {
@@ -235,7 +244,7 @@ public static class FileProcessor
     }
 
     /// <summary>A human-readable one-line reason: no stack trace, and the cases AE operators will meet in words.</summary>
-    private static string Describe(Exception ex) => ex switch
+    internal static string Describe(Exception ex) => ex switch
     {
         OutOfMemoryException or MagickResourceLimitErrorException => "not enough memory to process this image",
         ImageTooLargeException or UnsupportedImageException => FirstLine(ex.Message),

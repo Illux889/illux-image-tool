@@ -11,8 +11,16 @@ namespace Illux.ImageTool.Imaging;
 /// PDF writer needs a value. Formats that cannot store a resolution (GIF) are written without one, yet still report
 /// the resolution here (ruling R15). Results with <see cref="Status.Error"/> write nothing and carry 0×0.
 /// </param>
-/// <param name="Changed">False when the input was copied byte for byte (or nothing was written).</param>
-public sealed record PipelineResult(Status Status, IReadOnlyList<string> Messages, string OutputPath, Resolution FinalResolution, bool Changed);
+/// <param name="Changed">
+/// False when the input was copied byte for byte (or nothing was written). For a PDF with an ordered page size: an image
+/// changed or a page was scaled to the order; the requested enlargement alone keeps it false.
+/// </param>
+/// <param name="FinalSize">
+/// With an ordered page size: page 1's final size (<c>202 × 252 mm</c>), or <c>several sizes</c> when the pages end
+/// up different; otherwise null.
+/// </param>
+public sealed record PipelineResult(Status Status, IReadOnlyList<string> Messages, string OutputPath, Resolution FinalResolution, bool Changed,
+    string? FinalSize = null);
 
 /// <summary>
 /// Converts one image: 16/32→8 bit, resample to the ppi of the matching resolution rule (up or down, design spec
@@ -21,6 +29,9 @@ public sealed record PipelineResult(Status Status, IReadOnlyList<string> Message
 public static class ImagePipeline
 {
     private const double AssumedPpi = 72;
+
+    /// <summary>The warning for an image without a stored resolution that is taken as 72 ppi (also for an image to a page).</summary>
+    internal const string AssumedPpiMessage = "no resolution stored — assumed 72 ppi";
     private const double CmPerInch = 2.54;
     private const double LargeFactor = 4;
 
@@ -139,7 +150,7 @@ public static class ImagePipeline
                         warning = true;
                         break;
                     default:
-                        messages.Insert(0, $"no resolution stored — assumed {Format(AssumedPpi)} ppi");
+                        messages.Insert(0, AssumedPpiMessage);
                         warning = true;
                         resolution = new Resolution(AssumedPpi, AssumedPpi);
                         break;

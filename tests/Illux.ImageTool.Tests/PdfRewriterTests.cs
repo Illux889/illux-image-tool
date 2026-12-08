@@ -706,6 +706,547 @@ public sealed class PdfRewriterTests : IDisposable
         Assert.Equal(Convert.FromHexString("FEDCBA9876543210"), ids[1]);
     }
 
+    // ---- scaled pages ----
+
+    private static readonly PdfPageTransform Uneven = new(1.25, 0.8, 10, -5);
+
+    [Fact]
+    public void Write_PageTransform_ScalesBoxesAndDrawing()
+    {
+        var order = new PageSize(200, 250, 1);
+        foreach (var input in new[]
+                 {
+                     TestPdfs.OnePage(_dir, "one.pdf", Jpeg(), 20, 25),
+                     TestPdfs.ChiliLike(_dir, "chili.pdf", Jpeg("c.jpg"), 20, 25, crLineEndings: true), // TrimBox, BleedBox
+                     TestPdfs.WithXrefStream(_dir, "xref.pdf", Jpeg("x.jpg"), 20, 25),                 // page in an object stream
+                 })
+        {
+            var output = Out(Path.GetFileName(input));
+            var page = Assert.Single(PdfPages.Read(input));
+            var plan = PageSizing.Plan(page.Geometry, order, 1);
+
+            PdfRewriter.Write(input, output, None, new Dictionary<PdfObjectId, PdfPageTransform>
+            {
+                [page.Object] = new(plan.Sx, plan.Sy, plan.Tx, plan.Ty),
+            });
+
+            AssertValidStructure(output);
+            var scaled = Assert.Single(PdfPages.Read(output));
+            Assert.Equal(page.Object, scaled.Object);
+            var (before, after) = (page.Geometry.Measured, scaled.Geometry.Measured);
+            Assert.Equal(202, Mm(after.X1 - after.X0), 0.01);
+            Assert.Equal(252, Mm(after.Y1 - after.Y0), 0.01);
+            Assert.Equal((before.X0 + before.X1) / 2, (after.X0 + after.X1) / 2, 0.001); // centred
+            Assert.Equal((before.Y0 + before.Y1) / 2, (after.Y0 + after.Y1) / 2, 0.001);
+            var dictionary = PageDictionary(output, page.Object);
+            foreach (var key in new[] { "MediaBox", "TrimBox", "BleedBox" }.Where(dictionary.Data.ContainsKey))
+            {
+                var box = Rectangle(dictionary, key);
+                Assert.Equal(202, Mm(box[2] - box[0]), 0.01);
+                Assert.Equal(252, Mm(box[3] - box[1]), 0.01);
+            }
+            Assert.False(dictionary.Data.ContainsKey("CropBox"), "no CropBox is invented");
+
+            var image = Assert.Single(PdfImageScanner.Scan(output).Images);
+            Assert.Equal(20.2, image.WidthCm, 0.001);
+            Assert.Equal(25.2, image.HeightCm, 0.001);
+            AssertRawSame(input, output, except: page.Object.Number);
+        }
+    }
+
+    [Fact]
+    public void Write_InheritedMediaBox_WrittenOnThePage()
+    {
+        var pdf = TestPdfs.Bodies(_dir, "inherited.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] /CropBox [10 10 390 290] /Rotate 90 >>",
+            "<< /Type /Page /Parent 2 0 R /UserUnit 2 /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 50 50 100 100 re f"));
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven });
+
+        AssertValidStructure(Out());
+        var page = PageDictionary(Out(), new(3, 0));
+        Assert.Equal(new double[] { 10, -5, 510, 235 }, Rectangle(page, "MediaBox"));
+        Assert.Equal(new double[] { 22.5, 3, 497.5, 227 }, Rectangle(page, "CropBox"));
+        Assert.False(page.Data.ContainsKey("Rotate"), "/Rotate stays inherited");
+        Assert.Equal(2, Int(page, "UserUnit"));
+        Assert.Equal(3, AssertRawSame(pdf, Out(), except: [3])); // the page tree keeps its own boxes
+        var geometry = Assert.Single(PdfPages.Read(Out())).Geometry;
+        Assert.Equal(new PageBox(22.5, 3, 497.5, 227), geometry.Measured);
+        Assert.Equal(90, geometry.Rotate);
+        Assert.Equal(2, geometry.UserUnit);
+        using var document = PdfDocument.Open(Out());
+        Assert.Equal(new PdfRectangle(10, -5, 510, 235), document.GetPage(1).MediaBox.Bounds);
+    }
+
+    [Fact]
+    public void Write_ContentsArray_And_NoContents()
+    {
+        var pdf = TestPdfs.Bodies(_dir, "contents.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 10 0 R] /Count 3 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> >> " +
+            "/Contents [7 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            TestPdfs.StreamBody("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+                "\u0000P ÿ"),
+            TestPdfs.StreamBody("", "BT /F1 12 Tf 100 100 Td (Hi) Tj ET"),
+            TestPdfs.StreamBody("", "q 50 0 0 40 200 150 cm /Im0 Do Q"),
+            "[8 0 R]",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /XObject << /Im0 6 0 R >> >> /Contents 9 0 R >>");
+        var centred = new PdfPageTransform(2, 2, -100, -100);
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform>
+        {
+            [new(3, 0)] = Uneven,
+            [new(4, 0)] = centred,
+            [new(10, 0)] = Uneven,
+        });
+
+        AssertValidStructure(Out());
+        // New objects after the highest number (10): per page with content its drawing as a form, then the stream that
+        // draws it, in page object order. The page without content gets neither.
+        var objects = Objects(Out());
+        var input = Objects(pdf);
+        Assert.Equal(14, objects.Keys.Max(r => r.ObjectNumber));
+        var page3 = PageDictionary(Out(), new(3, 0));
+        Assert.Equal(new IndirectReference(12, 0), Assert.IsType<IndirectReferenceToken>(page3.Data["Contents"]).Data);
+        AssertDrawsForm(page3, "IlluxPage", new(11, 0));
+        Assert.Equal("q 1.25 0 0 0.8 10 -5 cm /IlluxPage Do Q", Data(objects[new(12, 0)]));
+        // Two content streams: decoded, joined by a line feed and Flate-encoded; the page's own resources go with them.
+        var form3 = Assert.IsType<StreamToken>(objects[new(11, 0)]);
+        AssertForm(form3, [0, 0, 400, 300]);
+        AssertSame(((DictionaryToken)input[new(3, 0)]).Data["Resources"], form3.StreamDictionary.Data["Resources"], "the form's resources");
+        Assert.Equal("FlateDecode", Assert.IsType<NameToken>(form3.StreamDictionary.Data["Filter"]).Data);
+        Assert.Equal("BT /F1 12 Tf 100 100 Td (Hi) Tj ET\nq 50 0 0 40 200 150 cm /Im0 Do Q", Inflated(form3));
+
+        var page4 = PageDictionary(Out(), new(4, 0));
+        Assert.False(page4.Data.ContainsKey("Contents"), "a page without content gets no stream");
+        AssertSame(((DictionaryToken)input[new(4, 0)]).Data["Resources"], page4.Data["Resources"], "page 2's resources");
+
+        // One content stream (through an indirect array of one): its data copied as it is, without a filter.
+        var page10 = PageDictionary(Out(), new(10, 0));
+        Assert.Equal(new IndirectReference(14, 0), Assert.IsType<IndirectReferenceToken>(page10.Data["Contents"]).Data);
+        AssertDrawsForm(page10, "IlluxPage", new(13, 0));
+        var form10 = Assert.IsType<StreamToken>(objects[new(13, 0)]);
+        AssertForm(form10, [0, 0, 400, 300]);
+        Assert.False(form10.StreamDictionary.Data.ContainsKey("Filter"));
+        Assert.Equal("q 50 0 0 40 200 150 cm /Im0 Do Q", Data(form10));
+        Assert.Equal(7, AssertRawSame(pdf, Out(), except: [3, 4, 10]));
+
+        using var before = PdfDocument.Open(pdf);
+        using var after = PdfDocument.Open(Out());
+        Assert.Equal(3, after.NumberOfPages);
+        // PdfPig measures from the page box's lower-left corner, which (0 0 before) the transform moved to (10, -5) with
+        // the drawing: there a point p of the page is now at (1.25 x, 0.8 y).
+        Assert.Equal(new PdfRectangle(10, -5, 510, 235), after.GetPage(1).MediaBox.Bounds);
+        var letter = Assert.Single(before.GetPage(1).Letters, l => l.Value == "H");
+        var moved = Assert.Single(after.GetPage(1).Letters, l => l.Value == "H");
+        Assert.Equal(1.25 * letter.StartBaseLine.X, moved.StartBaseLine.X, 1e-6);
+        Assert.Equal(0.8 * letter.StartBaseLine.Y, moved.StartBaseLine.Y, 1e-6);
+        foreach (var number in new[] { 1, 3 })
+        {
+            var image = Assert.Single(before.GetPage(number).GetImages()).BoundingBox;
+            var scaled = Assert.Single(after.GetPage(number).GetImages()).BoundingBox;
+            Assert.Equal(1.25 * image.Left, scaled.Left, 1e-6);
+            Assert.Equal(0.8 * image.Bottom, scaled.Bottom, 1e-6);
+            Assert.Equal(1.25 * image.Width, scaled.Width, 1e-6);
+            Assert.Equal(0.8 * image.Height, scaled.Height, 1e-6);
+        }
+        Assert.Empty(after.GetPage(2).Letters);
+        Assert.Equal(new PdfRectangle(-100, -100, 300, 300), after.GetPage(2).MediaBox.Bounds);
+        var drawn = Assert.Single(PdfImageScanner.Scan(Out()).Images);
+        Assert.False(drawn.DifferentSizes);
+        Assert.Equal(1.25 * 50 / PointsPerCm, drawn.WidthCm, 1e-6);
+        Assert.Equal(0.8 * 40 / PointsPerCm, drawn.HeightCm, 1e-6);
+    }
+
+    [Fact]
+    public void Write_AnnotationRectMoves()
+    {
+        var pdf = TestPdfs.Bodies(_dir, "annots.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents 5 0 R " +
+            "/Annots [4 0 R << /Type /Annot /Subtype /Square /Rect [300 200 250 180] >>] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [100 100 200 150] /Border [0 0 0] /A << /S /URI /URI (https://example.com) >> >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 100 100 100 50 re f"),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Annots 7 0 R >>",
+            "[8 0 R << /Type /Annot /Subtype /Text /Rect [10 10 30 30] >>]",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] >>");
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform>
+        {
+            [new(3, 0)] = Uneven,
+            [new(6, 0)] = Uneven,
+        });
+
+        AssertValidStructure(Out());
+        var objects = Objects(Out());
+        var link = Assert.IsType<DictionaryToken>(objects[new(4, 0)]);
+        Assert.Equal(new double[] { 135, 75, 260, 115 }, Rectangle(link, "Rect"));
+        AssertSame(((DictionaryToken)Objects(pdf)[new(4, 0)]).Data["A"], link.Data["A"], "the link's action");
+        var annots = Assert.IsType<ArrayToken>(PageDictionary(Out(), new(3, 0)).Data["Annots"]);
+        Assert.Equal(new IndirectReference(4, 0), Assert.IsType<IndirectReferenceToken>(annots.Data[0]).Data);
+        Assert.Equal(new double[] { 322.5, 139, 385, 155 }, Rectangle(Assert.IsType<DictionaryToken>(annots.Data[1]), "Rect")); // put in order
+        // An indirect /Annots array is written again in its own object, its indirect annotation too.
+        Assert.Equal(new IndirectReference(7, 0),
+            Assert.IsType<IndirectReferenceToken>(PageDictionary(Out(), new(6, 0)).Data["Annots"]).Data);
+        var array = Assert.IsType<ArrayToken>(objects[new(7, 0)]);
+        Assert.Equal(new IndirectReference(8, 0), Assert.IsType<IndirectReferenceToken>(array.Data[0]).Data);
+        Assert.Equal(new double[] { 22.5, 3, 47.5, 19 }, Rectangle(Assert.IsType<DictionaryToken>(array.Data[1]), "Rect"));
+        Assert.Equal(new double[] { 10, -5, 22.5, 3 }, Rectangle(Assert.IsType<DictionaryToken>(objects[new(8, 0)]), "Rect"));
+        Assert.Equal(3, AssertRawSame(pdf, Out(), except: [3, 4, 6, 7, 8]));
+        using var document = PdfDocument.Open(Out());
+        Assert.Equal(2, document.GetPage(1).GetAnnotations().Count());
+        Assert.Equal(2, document.GetPage(2).GetAnnotations().Count());
+    }
+
+    [Fact]
+    public void Write_PatternFill_DrawnFromInsideTheForm()
+    {
+        // A gradient as a page-level pattern fill (as Skia, Cairo, Word or Canva write them). A pattern used in a page's
+        // own content is placed in the page's default space, so a "cm" there would not scale it (ISO 32000-1, 8.7.2);
+        // used inside a form it is placed in the form's space and scales with everything else.
+        const string Content = "/Pattern cs /P0 scn 50 50 100 100 re f";
+        var pdf = TestPdfs.Bodies(_dir, "pattern.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Group << /S /Transparency /CS /DeviceRGB >> " +
+            "/Resources << /Pattern << /P0 5 0 R >> >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", Content),
+            "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [50 0 150 0] " +
+            "/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>");
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven });
+
+        AssertValidStructure(Out());
+        var objects = Objects(Out());
+        var page = PageDictionary(Out(), new(3, 0));
+        // The page's own content only draws the form; it has no pattern of its own any more.
+        Assert.Equal("q 1.25 0 0 0.8 10 -5 cm /IlluxPage Do Q", Data(objects[Assert.IsType<IndirectReferenceToken>(page.Data["Contents"]).Data]));
+        AssertDrawsForm(page, "IlluxPage", new(6, 0));
+        Assert.Equal("Transparency", Assert.IsType<NameToken>(Assert.IsType<DictionaryToken>(page.Data["Group"]).Data["S"]).Data);
+        // The form paints with the pattern from its own resources: the page's.
+        var form = Assert.IsType<StreamToken>(objects[new(6, 0)]);
+        AssertForm(form, [0, 0, 400, 300]);
+        Assert.Equal(Content, Data(form));
+        var patterns = Assert.IsType<DictionaryToken>(Assert.IsType<DictionaryToken>(form.StreamDictionary.Data["Resources"]).Data["Pattern"]);
+        Assert.Equal(new IndirectReference(5, 0), Assert.IsType<IndirectReferenceToken>(patterns.Data["P0"]).Data);
+        Assert.Equal(4, AssertRawSame(pdf, Out(), except: [3]));
+        using var document = PdfDocument.Open(Out());
+        Assert.Equal(new PdfRectangle(10, -5, 510, 235), document.GetPage(1).MediaBox.Bounds);
+    }
+
+    [Fact]
+    public void Write_OneFlateContentStream_CopiedRaw_WithItsFilterAndInheritedResources()
+    {
+        var data = Encoding.Latin1.GetString(TestPdfs.Deflate("BT /F1 12 Tf 100 100 Td (Hi) Tj ET"u8.ToArray()));
+        var pdf = TestPdfs.Bodies(_dir, "flate.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources 5 0 R /MediaBox [0 0 595.276 841.89] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents [4 0 R] >>",
+            TestPdfs.StreamBody("/Filter [/FlateDecode] /DecodeParms [<< /Columns 1 >>]", data),
+            "<< /Font << /F1 6 0 R /IlluxPage 6 0 R >> /XObject << /IlluxPage 7 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            TestPdfs.StreamBody("/Type /XObject /Subtype /Form /BBox [0 0 1 1]", ""));
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven });
+
+        AssertValidStructure(Out());
+        var objects = Objects(Out());
+        var input = (StreamToken)Objects(pdf)[new(4, 0)];
+        var page = PageDictionary(Out(), new(3, 0));
+        // "IlluxPage" is taken in the inherited resources' /XObject: the form is drawn as "IlluxPage1".
+        AssertDrawsForm(page, "IlluxPage1", new(8, 0));
+        Assert.Equal("q 1.25 0 0 0.8 10 -5 cm /IlluxPage1 Do Q", Data(objects[new(9, 0)]));
+        var form = Assert.IsType<StreamToken>(objects[new(8, 0)]);
+        AssertForm(form, [0, 0, 595.276, 841.89]);
+        Assert.Equal(input.Data.ToArray(), form.Data.ToArray()); // copied as it is, not decoded
+        AssertSame(input.StreamDictionary.Data["Filter"], form.StreamDictionary.Data["Filter"], "the filter");
+        AssertSame(input.StreamDictionary.Data["DecodeParms"], form.StreamDictionary.Data["DecodeParms"], "the decode parameters");
+        Assert.Equal(new IndirectReference(5, 0), Assert.IsType<IndirectReferenceToken>(form.StreamDictionary.Data["Resources"]).Data);
+        Assert.Equal(6, AssertRawSame(pdf, Out(), except: [3]));
+
+        using var before = PdfDocument.Open(pdf);
+        using var after = PdfDocument.Open(Out());
+        var letter = Assert.Single(before.GetPage(1).Letters, l => l.Value == "H");
+        var moved = Assert.Single(after.GetPage(1).Letters, l => l.Value == "H");
+        Assert.Equal(1.25 * letter.StartBaseLine.X, moved.StartBaseLine.X, 1e-6);
+        Assert.Equal(0.8 * letter.StartBaseLine.Y, moved.StartBaseLine.Y, 1e-6);
+    }
+
+    [Fact]
+    public void Write_SeveralContentStreams_DecodedAndJoined()
+    {
+        string Flate(string text) => Encoding.Latin1.GetString(TestPdfs.Deflate(Encoding.Latin1.GetBytes(text)));
+        var pdf = TestPdfs.Bodies(_dir, "several.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>",
+            "[5 0 R 6 0 R 8 0 R]",
+            TestPdfs.StreamBody("/Filter /FlateDecode", Flate("q BT /F1 12 Tf")),
+            TestPdfs.StreamBody("", "100 100 Td (Hi) Tj"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            // A check value followed by white-space that /Length counts, and /DecodeParms without a predictor.
+            TestPdfs.StreamBody("/Filter [/FlateDecode] /DecodeParms << /Predictor 1 >>", Flate("ET Q") + "\r\n"));
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven });
+
+        AssertValidStructure(Out());
+        var form = Assert.IsType<StreamToken>(Objects(Out())[new(9, 0)]);
+        Assert.Equal("FlateDecode", Assert.IsType<NameToken>(form.StreamDictionary.Data["Filter"]).Data);
+        Assert.False(form.StreamDictionary.Data.ContainsKey("DecodeParms"));
+        Assert.Equal("q BT /F1 12 Tf\n100 100 Td (Hi) Tj\nET Q", Inflated(form));
+        using var after = PdfDocument.Open(Out());
+        Assert.Equal(1.25 * 100, Assert.Single(after.GetPage(1).Letters, l => l.Value == "H").StartBaseLine.X, 1e-6);
+    }
+
+    [Theory]
+    [InlineData("hex")]
+    [InlineData("truncated")]
+    [InlineData("damaged")]
+    [InlineData("predictor")]
+    [InlineData("external")]
+    [InlineData("not a stream")]
+    public void Write_ContentThatCannotBeDrawnExactly_Refused_LeavesNoFile(string kind)
+    {
+        var flate = TestPdfs.Deflate(Encoding.ASCII.GetBytes(string.Join(' ', Enumerable.Repeat("0 0 1 rg 10 10 20 20 re f", 50))));
+        var second = kind switch
+        {
+            "hex" => TestPdfs.StreamBody("/Filter /ASCIIHexDecode", "3020302031207267>"),
+            "truncated" => TestPdfs.StreamBody("/Filter /FlateDecode", Encoding.Latin1.GetString(flate[..(flate.Length / 2)])),
+            "damaged" => TestPdfs.StreamBody("/Filter /FlateDecode", Encoding.Latin1.GetString([.. flate[..^1], (byte)(flate[^1] ^ 1)])),
+            "predictor" => TestPdfs.StreamBody("/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 4 >>", Encoding.Latin1.GetString(flate)),
+            "external" => TestPdfs.StreamBody("/F (content.txt)", ""),
+            _ => "<< /Not /AStream >>",
+        };
+        var pdf = TestPdfs.Bodies(_dir, "bad.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents [4 0 R 5 0 R] >>",
+            TestPdfs.StreamBody("", "0 0 1 rg"),
+            second);
+
+        var ex = Assert.Throws<InvalidDataException>(() =>
+            PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven }));
+
+        Assert.StartsWith("page object 3 0 R: its content stream 2 ", ex.Message);
+        Assert.Empty(Directory.GetFiles(OutDir));
+        PdfRewriter.Write(pdf, Out(), None); // without scaling the file is written as before
+    }
+
+    [Fact]
+    public void Write_TrailerSize_ImpossibleRefused_OtherwiseNumbersStartAtIt()
+    {
+        string WithSize(string name, long size)
+        {
+            var pdf = TestPdfs.OnePage(_dir, name, Jpeg(), 10, 7.5);
+            var text = RawText(pdf);
+            var at = text.LastIndexOf("trailer\n<< /Size ", StringComparison.Ordinal) + "trailer\n<< /Size ".Length;
+            var end = text.IndexOf(' ', at);
+            File.WriteAllBytes(pdf, Encoding.Latin1.GetBytes(text[..at] + size.ToString(CultureInfo.InvariantCulture) + text[end..]));
+            return pdf;
+        }
+        var highest = Objects(TestPdfs.OnePage(_dir, "plain.pdf", Jpeg(), 10, 7.5)).Keys.Max(r => r.ObjectNumber);
+
+        foreach (var (size, message) in new[]
+                 {
+                     (8_388_608L, "trailer /Size 8388608 is above the PDF limit of 8388607 objects"),
+                     (int.MaxValue, $"trailer /Size {int.MaxValue} is above the PDF limit of 8388607 objects"),
+                     (highest + 100_001, $"trailer /Size {highest + 100_001} is far above the highest object number {highest}"),
+                 })
+        {
+            var pdf = WithSize($"size-{size}.pdf", size);
+            var page = Assert.Single(PdfPages.Read(pdf)).Object;
+            var ex = Assert.Throws<InvalidDataException>(() =>
+                PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [page] = Uneven }));
+            Assert.Equal(message, ex.Message);
+            Assert.Empty(Directory.GetFiles(OutDir));
+        }
+
+        // At most 100,000 above: accepted, and the new objects are numbered from /Size.
+        var fine = WithSize("fine.pdf", highest + 100_000);
+        PdfRewriter.Write(fine, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [Assert.Single(PdfPages.Read(fine)).Object] = Uneven });
+        AssertValidStructure(Out());
+        Assert.Equal(highest + 100_001, Objects(Out()).Keys.Max(r => r.ObjectNumber));
+    }
+
+    [Fact]
+    public void Write_Transform_SixDecimals_SameForDrawingAndBoxes()
+    {
+        var pdf = TestPdfs.Bodies(_dir, "precise.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 300] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 50 50 100 100 re f"));
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform>
+        {
+            [new(3, 0)] = new(1.23456789, 0.9876544999, -0.0000001, 2.0000006),
+        });
+
+        // Rounded once (no "-0"); the boxes come from the same rounded transform: 1.234568 × 400, 0.987654 × 300 + 2.000001.
+        var objects = Objects(Out());
+        Assert.Equal("q 1.234568 0 0 0.987654 0 2.000001 cm /IlluxPage Do Q", Data(objects[new(6, 0)]));
+        Assert.Equal([0, 2.000001, 493.8272, 298.296201], Rectangle(PageDictionary(Out(), new(3, 0)), "MediaBox"));
+    }
+
+    [Fact]
+    public void Write_PagesAndImageReplacements_Together()
+    {
+        var pdf = TestPdfs.OnePage(_dir, "one.pdf", Jpeg(), 20, 25);
+        var id = ImageId(pdf);
+        var page = Assert.Single(PdfPages.Read(pdf));
+        var plan = PageSizing.Plan(page.Geometry, new PageSize(200, 250, 1), 1);
+        var newJpeg = File.ReadAllBytes(Jpeg("new.jpg", 30, 20));
+
+        PdfRewriter.Write(pdf, Out(), Replace(id, JpegStream(newJpeg, 30, 20)),
+            new Dictionary<PdfObjectId, PdfPageTransform> { [page.Object] = new(plan.Sx, plan.Sy, plan.Tx, plan.Ty) });
+
+        AssertValidStructure(Out());
+        using (var document = PdfDocument.Open(Out()))
+            Assert.Equal(newJpeg, Assert.Single(document.GetPage(1).GetImages()).RawBytes.ToArray());
+        var image = Assert.Single(PdfImageScanner.Scan(Out()).Images);
+        Assert.Equal(id, image.Image);
+        Assert.Equal(20.2, image.WidthCm, 0.001);
+        Assert.Equal(25.2, image.HeightCm, 0.001);
+        var box = Assert.Single(PdfPages.Read(Out())).Geometry.Measured;
+        Assert.Equal(202, Mm(box.X1 - box.X0), 0.01);
+        Assert.Equal(252, Mm(box.Y1 - box.Y0), 0.01);
+    }
+
+    [Fact]
+    public void Write_NoPages_UnchangedBehaviour()
+    {
+        var pdf = WithId(TestPdfs.OnePage(_dir, "id.pdf", Jpeg(), 10, 7.5), "/ID [<0123456789ABCDEF> <FEDCBA9876543210>] ");
+        var id = ImageId(pdf);
+        var replacements = Replace(id, JpegStream(File.ReadAllBytes(Jpeg("n.jpg", 30, 20)), 30, 20));
+
+        foreach (var (name, given) in new[] { ("none", None), ("one", replacements) })
+        {
+            PdfRewriter.Write(pdf, Out($"{name}-omitted.pdf"), given);
+            PdfRewriter.Write(pdf, Out($"{name}-null.pdf"), given, null);
+            PdfRewriter.Write(pdf, Out($"{name}-empty.pdf"), given, new Dictionary<PdfObjectId, PdfPageTransform>());
+
+            var expected = File.ReadAllBytes(Out($"{name}-omitted.pdf"));
+            Assert.Equal(expected, File.ReadAllBytes(Out($"{name}-null.pdf")));
+            Assert.Equal(expected, File.ReadAllBytes(Out($"{name}-empty.pdf")));
+        }
+        Assert.Equal(Convert.FromHexString("FEDCBA9876543210"), Ids(Out("none-empty.pdf"))[1]);
+    }
+
+    [Fact]
+    public void Write_Pages_SecondIdFromPagesAndNewObjects()
+    {
+        var pdf = WithId(TestPdfs.OnePage(_dir, "id.pdf", Jpeg(), 10, 7.5), "/ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>] ");
+        var page = Assert.Single(PdfPages.Read(pdf)).Object;
+        var pages = new Dictionary<PdfObjectId, PdfPageTransform> { [page] = Uneven };
+
+        PdfRewriter.Write(pdf, Out("a.pdf"), None, pages);
+        PdfRewriter.Write(pdf, Out("b.pdf"), None, pages);
+        PdfRewriter.Write(pdf, Out("c.pdf"), None, new Dictionary<PdfObjectId, PdfPageTransform> { [page] = Uneven with { Tx = 11 } });
+
+        Assert.Equal(File.ReadAllBytes(Out("a.pdf")), File.ReadAllBytes(Out("b.pdf"))); // reproducible
+        var a = Ids(Out("a.pdf"));
+        Assert.Equal(Convert.FromHexString("00112233445566778899AABBCCDDEEFF"), a[0]);
+        Assert.NotEqual(a[0], a[1]);
+        Assert.NotEqual(a[1], Ids(Out("c.pdf"))[1]);
+        // MD5 over the first element, then the page's dictionary as written, then each new stream's dictionary and data
+        // (the form, then the stream that draws it).
+        var raw = RawText(Out("a.pdf"));
+        var body = Regex.Match(raw, $@"\n{page.Number} 0 obj\n(.*?)\nendobj\n", RegexOptions.Singleline).Groups[1].Value;
+        var highest = Objects(Out("a.pdf")).Keys.Max(r => r.ObjectNumber);
+        var (formDictionary, formData) = RawStream(raw, highest - 1);
+        Assert.Contains("/Subtype /Form", formDictionary);
+        const string Draw = "q 1.25 0 0 0.8 10 -5 cm /IlluxPage Do Q";
+        Assert.Equal(($"<< /Length {Draw.Length} >>", Draw), RawStream(raw, highest));
+        var expected = Encoding.Latin1.GetBytes(body + formDictionary + formData + $"<< /Length {Draw.Length} >>" + Draw);
+        Assert.Equal(System.Security.Cryptography.MD5.HashData([.. a[0], .. expected]), a[1]);
+    }
+
+    [Fact]
+    public void Write_Pages_InvalidArguments_Throw_LeaveNoFile()
+    {
+        var pdf = TestPdfs.OnePage(_dir, "one.pdf", Jpeg(), 10, 7.5);
+        var page = Assert.Single(PdfPages.Read(pdf)).Object;
+        var image = ImageId(pdf);
+
+        void Fails(IReadOnlyDictionary<PdfObjectId, PdfImageStream> replacements, PdfObjectId id, PdfPageTransform? transform)
+        {
+            Assert.Throws<ArgumentException>(() => PdfRewriter.Write(pdf, Out(), replacements,
+                new Dictionary<PdfObjectId, PdfPageTransform> { [id] = transform! }));
+            Assert.Empty(Directory.GetFiles(OutDir));
+        }
+
+        Fails(None, new PdfObjectId(999, 0), Uneven);         // no such object
+        Fails(None, page with { Generation = 1 }, Uneven);
+        Fails(None, image, Uneven);                             // not a page
+        Fails(None, page, null);
+        foreach (var bad in new[] { Uneven with { Sx = 0 }, Uneven with { Sy = -1 }, Uneven with { Sx = double.NaN },
+                     Uneven with { Tx = double.PositiveInfinity }, Uneven with { Ty = double.NaN }, Uneven with { Sy = 0.0000004 } })
+            Fails(None, page, bad);
+        Fails(Replace(page, JpegStream(File.ReadAllBytes(Jpeg("n.jpg", 30, 20)), 30, 20)), page, Uneven); // replaced and scaled
+    }
+
+    /// <summary>A new stream object as written: its dictionary and its data (Latin-1).</summary>
+    private static (string Dictionary, string Data) RawStream(string raw, long number)
+    {
+        var match = Regex.Match(raw, $@"\n{number} 0 obj\n(<<.*?>>)\nstream\n(.*?)\nendstream\nendobj\n", RegexOptions.Singleline);
+        Assert.True(match.Success, $"no stream object {number}");
+        return (match.Groups[1].Value, match.Groups[2].Value);
+    }
+
+    /// <summary>The page's resources are exactly <c>&lt;&lt; /XObject &lt;&lt; /name form &gt;&gt; &gt;&gt;</c>.</summary>
+    private static void AssertDrawsForm(DictionaryToken page, string name, IndirectReference form)
+    {
+        var resources = Assert.IsType<DictionaryToken>(page.Data["Resources"]);
+        Assert.Equal(["XObject"], resources.Data.Keys);
+        var xobjects = Assert.IsType<DictionaryToken>(resources.Data["XObject"]);
+        Assert.Equal([name], xobjects.Data.Keys);
+        Assert.Equal(form, Assert.IsType<IndirectReferenceToken>(xobjects.Data[name]).Data);
+    }
+
+    /// <summary>A form XObject with the given (unscaled) BBox, and no <c>/Group</c> or <c>/Matrix</c>.</summary>
+    private static void AssertForm(StreamToken form, double[] bbox)
+    {
+        var entries = form.StreamDictionary.Data;
+        Assert.Equal("XObject", Assert.IsType<NameToken>(entries["Type"]).Data);
+        Assert.Equal("Form", Assert.IsType<NameToken>(entries["Subtype"]).Data);
+        Assert.Equal(bbox, Rectangle(form.StreamDictionary, "BBox"));
+        Assert.False(entries.ContainsKey("Group"));
+        Assert.False(entries.ContainsKey("Matrix"));
+    }
+
+    /// <summary>The data of a FlateDecode stream, decoded (Latin-1).</summary>
+    private static string Inflated(StreamToken stream)
+    {
+        using var zlib = new System.IO.Compression.ZLibStream(new MemoryStream(stream.Data.ToArray()), System.IO.Compression.CompressionMode.Decompress);
+        using var output = new MemoryStream();
+        zlib.CopyTo(output);
+        return Encoding.Latin1.GetString(output.ToArray());
+    }
+
+    private const double PointsPerCm = 72 / 2.54;
+
+    private static double Mm(double points) => points * 25.4 / 72;
+
+    private static DictionaryToken PageDictionary(string pdf, PdfObjectId page) =>
+        Assert.IsType<DictionaryToken>(Objects(pdf)[new IndirectReference(page.Number, page.Generation)]);
+
+    /// <summary>A rectangle entry's four numbers, as written (not put in order).</summary>
+    private static double[] Rectangle(DictionaryToken dictionary, string key) =>
+        Assert.IsType<ArrayToken>(dictionary.Data[key]).Data.Select(t => Assert.IsType<NumericToken>(t).Double).ToArray();
+
+    private static string[] References(DictionaryToken dictionary, string key) =>
+        Assert.IsType<ArrayToken>(dictionary.Data[key]).Data
+            .Select(t => Assert.IsType<IndirectReferenceToken>(t).Data)
+            .Select(r => $"{r.ObjectNumber} {r.Generation} R").ToArray();
+
+    private static string Data(IToken stream) => Encoding.Latin1.GetString(Assert.IsType<StreamToken>(stream).Data.Span);
+
     private static string WithId(string pdf, string id)
     {
         var text = Encoding.Latin1.GetString(File.ReadAllBytes(pdf));
@@ -793,7 +1334,10 @@ public sealed class PdfRewriterTests : IDisposable
     /// Every object stored plainly in <paramref name="input"/> (other than <paramref name="except"/> and the dropped
     /// object/xref streams) is in <paramref name="output"/> with the same bytes. Returns how many were compared.
     /// </summary>
-    private static int AssertRawSame(string input, string output, long except = -1)
+    private static int AssertRawSame(string input, string output, long except = -1) => AssertRawSame(input, output, [except]);
+
+    /// <inheritdoc cref="AssertRawSame(string, string, long)"/>
+    private static int AssertRawSame(string input, string output, IReadOnlyCollection<long> except)
     {
         var tokens = Objects(input);
         var before = RawObjects(input);
@@ -801,7 +1345,7 @@ public sealed class PdfRewriterTests : IDisposable
         var compared = 0;
         foreach (var (reference, raw) in before)
         {
-            if (reference.ObjectNumber == except || IsStructural(tokens[reference])
+            if (except.Contains(reference.ObjectNumber) || IsStructural(tokens[reference])
                 || tokens[reference] is DictionaryToken d && d.Data.ContainsKey("Linearized")) continue;
             Assert.True(after.ContainsKey(reference), $"{reference} is not a plain object in the output");
             Assert.True(raw.AsSpan().SequenceEqual(after[reference]), $"{reference}: the bytes differ");

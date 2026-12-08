@@ -11,15 +11,19 @@ namespace Illux.ImageTool.Pdf.Input;
 /// Processes the images inside a PDF in place (design spec 5): every image drawn in the PDF goes through the same
 /// steps as an image file, with the ppi it is drawn at, and is written back into a PDF that is otherwise unchanged.
 /// <list type="number">
-/// <item>Scan (<see cref="PdfImageScanner"/>): the images, their largest drawn size and the inline images.</item>
+/// <item>With an ordered page size (<see cref="ProcessingOptions.Page"/>, design spec 6.3): plan every page
+/// (<see cref="PdfPageScaling"/>); a page that cannot be scaled fails the PDF. The page changes are the first messages.</item>
+/// <item>Scan (<see cref="PdfImageScanner"/>): the images, their largest drawn size (after scaling to the ordered size)
+/// and the inline images.</item>
 /// <item>Plan each image with <see cref="ImagePipeline.Plan"/> from its stream dictionary and drawn resolution;
 /// nothing is decoded (a JPEG's headers are read for progressive detection).</item>
-/// <item>No image needs a change: the PDF is copied byte for byte (<c>no change needed</c>).</item>
+/// <item>No image needs a change: the PDF is copied byte for byte (<c>no change needed</c>), or rewritten with only the
+/// scaled pages.</item>
 /// <item>Otherwise, one image at a time: extract it into a temporary folder, run the image pipeline on it with the
 /// drawn resolution, encode the result as the new image stream into a data file, and delete the image's other temporary
 /// files before the next.</item>
-/// <item>Rewrite the PDF with the new streams (<see cref="PdfRewriter"/>), copying their data from the data files; then
-/// delete the temporary folder.</item>
+/// <item>Rewrite the PDF with the new streams and the page transforms (<see cref="PdfRewriter"/>), copying their data
+/// from the data files; then delete the temporary folder.</item>
 /// </list>
 /// Memory therefore does not grow with the number of images: the new image data is on disk, not in memory, until the
 /// rewrite copies it (a CI step checks a six-page PDF against a one-page one, <c>PdfMemoryCheckTests</c>).
@@ -67,8 +71,15 @@ public static class PdfPipeline
 
     private static async Task<PipelineResult> RunCoreAsync(string inputPdf, string outputPdf, ProcessingOptions options, CancellationToken ct)
     {
-        var scan = PdfImageScanner.Scan(inputPdf);
-        var messages = new List<string>();
+        // With an ordered page size, the images are judged at the size they are drawn at after scaling to the order.
+        var sizing = options.Page is { } order ? PlanPages(inputPdf, order) : null;
+        var scan = PdfImageScanner.Scan(inputPdf, sizing?.OrderFactors);
+        sizing?.Check(scan);
+        var pages = sizing?.Transforms ?? new Dictionary<PdfObjectId, PdfPageTransform>();
+        var corrected = sizing?.Corrected ?? false;
+        var finalSize = sizing?.FinalSize;
+
+        var messages = new List<string>(sizing?.Changes ?? []);
         var warning = false;
         if (scan.InlineImages > 0)
         {
@@ -84,8 +95,10 @@ public static class PdfPipeline
         {
             // "no images found" only when there are none at all; the warnings above already say what there is.
             if (!warning) messages.Add("no images found");
-            File.Copy(inputPdf, outputPdf, overwrite: true);
-            return new PipelineResult(Status.Warning, messages, outputPdf, new Resolution(0, 0), false);
+            CopyOrScale(inputPdf, outputPdf, pages, ct);
+            // With a result file, a PDF without images is not a warning: nothing was left unchecked, so it can be READY.
+            var status = warning || !options.WriteResult ? Status.Warning : Status.Ok;
+            return new PipelineResult(status, messages, outputPdf, new Resolution(0, 0), corrected, finalSize);
         }
 
         // Every image is planned and checked before any is resampled, so a PDF that will fail fails early.
@@ -94,9 +107,10 @@ public static class PdfPipeline
             jobs = scan.Images.Select(entry => PlanImage(pdf.Document, entry, options)).ToList();
         ct.ThrowIfCancellationRequested();
 
-        var changed = jobs.Any(j => j.NeedsChange)
-                      && await ProcessAndRewriteAsync(inputPdf, outputPdf, jobs, options, ct).ConfigureAwait(false);
-        if (!changed) File.Copy(inputPdf, outputPdf, overwrite: true);
+        var imagesChanged = jobs.Any(j => j.NeedsChange)
+                            && await ProcessAndRewriteAsync(inputPdf, outputPdf, jobs, options, pages, ct).ConfigureAwait(false);
+        if (!imagesChanged) CopyOrScale(inputPdf, outputPdf, pages, ct);
+        var changed = imagesChanged || corrected;
 
         foreach (var job in jobs)
         {
@@ -114,14 +128,62 @@ public static class PdfPipeline
             {
                 messages.AddRange(job.Plan.Messages.Select(m => job.Prefix + m));
                 warning |= job.Plan.Warning;
-                if (changed) messages.Add(job.Prefix + "no change needed");
+                if (imagesChanged) messages.Add(job.Prefix + "no change needed");
             }
         }
         if (!changed) messages.Add("no change needed");
 
         var finals = jobs.Select(j => j.Result?.FinalResolution ?? j.Plan.FinalResolution).ToList();
         var lowest = new Resolution(finals.Min(r => r.X), finals.Min(r => r.Y));
-        return new PipelineResult(warning ? Status.Warning : Status.Ok, messages, outputPdf, lowest, changed);
+        return new PipelineResult(warning ? Status.Warning : Status.Ok, messages, outputPdf, lowest, changed, finalSize);
+    }
+
+    /// <summary>
+    /// <see cref="PdfPageScaling.Plan"/>; when the pages cannot be read, the file is first scanned (without factors) so
+    /// that an existing refusal (<c>.ai</c> name, signed, Illustrator content, encrypted) keeps its own message; otherwise
+    /// the page error is thrown.
+    /// </summary>
+    private static PdfPageScaling PlanPages(string inputPdf, PageSize order)
+    {
+        try
+        {
+            return PdfPageScaling.Plan(inputPdf, order);
+        }
+        catch (UnsupportedImageException)
+        {
+            PdfImageScanner.Scan(inputPdf);
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// No image changed: the PDF is copied byte for byte, or, when pages are scaled, rewritten with only the page
+    /// transforms.
+    /// </summary>
+    private static void CopyOrScale(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfPageTransform> pages,
+        CancellationToken ct)
+    {
+        if (pages.Count == 0)
+        {
+            File.Copy(inputPdf, outputPdf, overwrite: true);
+            return;
+        }
+        ct.ThrowIfCancellationRequested();
+        Rewrite(inputPdf, outputPdf, new Dictionary<PdfObjectId, PdfImageStream>(), pages);
+    }
+
+    /// <summary><see cref="PdfRewriter.Write"/>, with data it cannot read or write back as <c>the PDF could not be read (…)</c>.</summary>
+    private static void Rewrite(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfImageStream> replacements,
+        IReadOnlyDictionary<PdfObjectId, PdfPageTransform> pages)
+    {
+        try
+        {
+            PdfRewriter.Write(inputPdf, outputPdf, replacements, pages);
+        }
+        catch (Exception ex) when (IsUnreadable(ex))
+        {
+            throw Unreadable(ex);
+        }
     }
 
     /// <summary>Plans one image from its dictionary and drawn size, as <see cref="ImagePipeline"/> would plan a file.</summary>
@@ -152,10 +214,11 @@ public static class PdfPipeline
     /// <summary>
     /// Extracts, processes and encodes each image that needs a change, one at a time, into new streams by object
     /// (images, and soft masks whose size or depth changes) whose data waits in files under the temporary folder; then
-    /// writes <paramref name="outputPdf"/> with them. False (nothing written) when no image changed after all.
+    /// writes <paramref name="outputPdf"/> with them and the page transforms <paramref name="pages"/>. False (nothing
+    /// written) when no image changed after all.
     /// </summary>
-    private static async Task<bool> ProcessAndRewriteAsync(
-        string inputPdf, string outputPdf, List<Job> jobs, ProcessingOptions options, CancellationToken ct)
+    private static async Task<bool> ProcessAndRewriteAsync(string inputPdf, string outputPdf, List<Job> jobs, ProcessingOptions options,
+        IReadOnlyDictionary<PdfObjectId, PdfPageTransform> pages, CancellationToken ct)
     {
         var replacements = new Dictionary<PdfObjectId, PdfImageStream>();
         var images = jobs.Select(j => j.Entry.Image).ToHashSet();
@@ -218,14 +281,7 @@ public static class PdfPipeline
             if (replacements.Count == 0) return false;
             ct.ThrowIfCancellationRequested();
             TestHook.Value?.Invoke("rewrite", tempRoot);
-            try
-            {
-                PdfRewriter.Write(inputPdf, outputPdf, replacements);
-            }
-            catch (Exception ex) when (IsUnreadable(ex))
-            {
-                throw Unreadable(ex);
-            }
+            Rewrite(inputPdf, outputPdf, replacements, pages);
             return true;
         }
         finally

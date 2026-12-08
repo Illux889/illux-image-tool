@@ -32,13 +32,37 @@ public static class BatchRunner
         {
             var folderError = EnsureFolder(outputFolder);
             var claimed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var claimedResults = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var input in inputs)
             {
+                if (options.WriteResult)
+                {
+                    if (!claimedResults.Add(ResultFile.NameFor(input)))
+                    {
+                        // Its result file would replace the other file's: refused, and nothing is written for it.
+                        var clash = new FileResult(input, Status.Error,
+                            [$"result file name '{ResultFile.NameFor(input)}' is already used by another file in this batch"], []);
+                        log.WriteLine(Line(clash, options.WriteResult));
+                        worst = worst.Worst(clash.Status);
+                        continue;
+                    }
+                    // A result file from an earlier run goes first: a run stopped in the middle of this file then leaves
+                    // no status for it rather than the old one.
+                    if (folderError is null) ResultFile.Remove(outputFolder, input);
+                }
                 ct.ThrowIfCancellationRequested();
+
                 var result = folderError is null
                     ? await FileProcessor.ProcessAsync(input, outputFolder, options, NamePolicy.Overwrite, claimed, ct).ConfigureAwait(false)
                     : new FileResult(input, Status.Error, [folderError], []);
-                log.WriteLine(Line(result));
+                if (options.WriteResult)
+                {
+                    // Without an output folder nothing is written, not even somewhere relative to the working folder.
+                    result = folderError is null
+                        ? WriteResult(outputFolder, result, options.Page)
+                        : result with { Messages = [.. result.Messages, "cannot write the result file (no output folder)"] };
+                }
+                log.WriteLine(Line(result, options.WriteResult));
                 worst = worst.Worst(result.Status);
             }
         }
@@ -62,11 +86,39 @@ public static class BatchRunner
         }
     }
 
-    private static string Line(FileResult result)
+    /// <summary>
+    /// Writes the file's result file (design spec 6.4). When that fails the file is an Error: its outputs are removed (a
+    /// failed file leaves no output) and the reason is added to its messages.
+    /// </summary>
+    private static FileResult WriteResult(string outputFolder, FileResult result, PageSize? ordered)
+    {
+        try
+        {
+            ResultFile.Write(outputFolder, result, ordered);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            foreach (var output in result.Outputs)
+            {
+                try { File.Delete(output); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+            return result with
+            {
+                Status = Status.Error,
+                Messages = [.. result.Messages, $"cannot write the result file ({FileProcessor.Describe(ex)})"],
+                Outputs = [],
+            };
+        }
+    }
+
+    /// <param name="withStatus">With a result file the line also shows the production status: <c>card.pdf: FIXED: …</c>.</param>
+    private static string Line(FileResult result, bool withStatus)
     {
         var prefix = result.Status switch { Status.Error => "ERROR: ", Status.Warning => "WARNING: ", _ => "" };
+        var status = withStatus ? ProductionStatuses.Of(result).ToText() + ": " : "";
         var messages = result.Messages.Count == 0 ? "OK" : string.Join("; ", result.Messages);
         // File names (and messages quoting them) may hold control characters: one line per file all the same.
-        return LogText.Clean($"{prefix}{Path.GetFileName(result.Input)}: {messages}");
+        return LogText.Clean($"{prefix}{Path.GetFileName(result.Input)}: {status}{messages}");
     }
 }

@@ -51,6 +51,10 @@ Write each parameter on its own line. They are not case sensitive.
 | `missingppi=error` | No resolution in the image: treat it as an error. |
 | `quality=95` | JPEG quality (1-100) when a JPEG has to be re-encoded. Default 95. |
 | `filter=bicubic` | Resampling method, up and down. Also `lanczos` and `mitchell`. Default `bicubic` (Photoshop's plain Bicubic). |
+| `width=200` | Ordered width in mm. Use a decimal point (`200.5`). Comes together with `height`; see "Production status" below. |
+| `height=250` | Ordered height in mm. |
+| `enlarge=1` | Make the page this much bigger (in mm) on every side, at most 10. Needs `width` and `height`. `enlarge=0`, or no `enlarge` at all, means no enlargement. |
+| `result` | Write a result file with the status for each input file. `width` and `height` switch it on too. |
 
 A PDF input ignores `output=`: it always gives one PDF.
 
@@ -96,6 +100,72 @@ An image inside a PDF has no ppi of its own. Its print size is the size it is dr
 - Encrypted PDFs, signed PDFs (a signature, not an empty signature field) and Illustrator files (`.ai`, or a PDF saved with Illustrator editing data) are refused.
 - A few unusual PDF constructs are refused with `the PDF could not be read (…)` rather than risk changing them: non-ASCII names, or strings with carriage returns, inside compressed object streams, and slightly broken cross-reference tables.
 - Such a file can be saved again from Acrobat and dropped in again.
+
+## Production status
+
+For tickets that must route a file without a person looking at it, the tool can tell AE what became of each file: `READY`, `FIXED` or `FAILED`. It writes that into a small **result file**. Nothing in this section applies, and nothing changes, unless the ticket has `width`, `height`, `enlarge` or `result`.
+
+### The size of the order
+
+Give the ordered size in mm with `width=` and `height=` (both, or neither). **Use a decimal point** (`200.5`): the batch file cannot pass a decimal comma, so for sizes like that use the PowerShell script. The tool then:
+
+- measures every page (its TrimBox if it has one, else the CropBox, else the MediaBox) and compares it with the order;
+- leaves the page alone when both sides are within **0.5 mm** of the ordered size;
+- scales the page to the ordered size when it is a different size but the proportions (width ÷ height) differ by **at most 1 %**. The file is then `FIXED`, for example `page 1: 199.0 × 248.1 mm → 200 × 250 mm`;
+- gives `FAILED` when the proportions differ by more than 1 %, for example a page turned the wrong way round (250 × 200 mm for an order of 200 × 250 mm). **Pages are never rotated.**
+
+Every page is checked. If one page fails, the whole file fails. A PDF with a rotated page is judged by the way it is displayed.
+
+The output is **always a PDF** when `width` and `height` are given (`output=` is ignored). An **image file** becomes a one-page PDF of the ordered size; its colour profile is kept exactly as it was, and turning it into a PDF does not by itself make it `FIXED`. An image that cannot be put into a PDF with its profile unchanged (for example a Lab image, or a profile that does not match the image) gives `FAILED`. Colours are never changed.
+
+The ppi of the images is judged at the ordered size, so the usual resolution rules still apply (see above).
+
+### Enlargement
+
+`enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. Without `enlarge`, or with `enlarge=0`, the page is not enlarged, so one ticket can pass `enlarge=1` or `enlarge=0` from a workflow parameter. The rectangles of links and comments on the page move with it (shapes drawn inside them, such as a highlight or ink, may not).
+
+### The statuses
+
+| Status | Meaning | Exit code of the file |
+|---|---|---|
+| `READY` | The tool changed nothing (apart from the enlargement that was asked for) and has no warning. A PDF without images is not a warning here: it is `READY` when it has the right size. | OK |
+| `FIXED` | The tool corrected something (a page scaled to the order, an image made 8 bit, resampled, made baseline or saved again), or there is a warning (for example no resolution stored in an image). | OK, or Warning when there is a warning |
+| `FAILED` | The file could not be handled: wrong proportions, unreadable, not supported, a colour profile that does not fit the image, a page that cannot be scaled safely. Only the result file is written, no PDF. | Error |
+
+The task still ends with the worst of its files, as before.
+
+### The result file
+
+For each input file the tool writes `<input name without extension>.result.xml` in the output folder, also when the file failed. `card.jpg` gives `card.pdf` and `card.result.xml`. Example, for a PDF of 199.0 × 248.1 mm ordered as 200 × 250 mm with `enlarge=1` (so the PDF becomes 202 × 252 mm):
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<result>
+  <status>FIXED</status>
+  <input>313558_1_1_1stk.pdf</input>
+  <output>313558_1_1_1stk.pdf</output>
+  <details>page 1: 199.0 × 248.1 mm → 200 × 250 mm</details>
+  <ordered>200 × 250 mm</ordered>
+  <size>202 × 252 mm</size>
+</result>
+```
+
+| Element | Content |
+|---|---|
+| `status` | `READY`, `FIXED` or `FAILED`. |
+| `input` | The name of the input file. |
+| `output` | The name of the first output file: the PDF when `width` and `height` are given. Empty when the file failed. |
+| `details` | All messages of the file, separated by `; `, as in the task log. |
+| `ordered` | The ordered size. Empty when the ticket has no `width` and `height`. |
+| `size` | The size of the PDF after the tool's work, or `several sizes` when its pages differ. Empty when it is not known (for example when the file failed). |
+
+With `result` on, the log line of each file also shows the status, for example `card.pdf: FIXED: …`.
+
+Two input files with the same name before the dot (`a.jpg` and `a.tif`) in one job would use the same result file. The second one is refused with an Error and gets no result file of its own.
+
+### Routing on the status
+
+In the ticket, make an XML SmartName on `<name>.result.xml` with the XPath `/result/status`, and send the file along the route that matches its value (for example `READY` straight to production, `FIXED` to production with a note, `FAILED` to the error route). Each input file has its own result file, found by its own name. The other elements work the same way, for example `/result/details` for the reason of a failure.
 
 ## Task status
 

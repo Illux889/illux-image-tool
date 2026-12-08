@@ -30,7 +30,12 @@ public static class PdfImageScanner
     private const double SameSizeToleranceCm = 0.01;
     private const int MaxDrawExpansions = 100_000;
 
-    public static PdfScan Scan(string path)
+    /// <param name="path">The PDF.</param>
+    /// <param name="pageFactors">
+    /// Optional scale factors per 1-based page number: that page's walk starts from <c>(Sx, 0, 0, Sy, 0, 0)</c>, so the
+    /// drawn sizes are those after scaling. Pages without an entry (or null) are walked unscaled.
+    /// </param>
+    public static PdfScan Scan(string path, IReadOnlyDictionary<int, (double Sx, double Sy)>? pageFactors = null)
     {
         if (SourceImage.IsIllustratorName(path)) throw new UnsupportedImageException(SourceImage.IllustratorMessage);
         try
@@ -40,7 +45,7 @@ public static class PdfImageScanner
             stream.Position = 0;
             using var document = PdfDocument.Open(stream, new ParsingOptions { SkipMissingFonts = true });
             if (document.IsEncrypted) throw new UnsupportedImageException("encrypted PDFs are not supported");
-            return new Walker(document).Scan(headerVersion);
+            return new Walker(document, pageFactors).Scan(headerVersion);
         }
         catch (UnsupportedImageException)
         {
@@ -101,21 +106,22 @@ public static class PdfImageScanner
     }
 
     /// <summary>A page as only its dictionary (see <see cref="PageDictionaryFactory"/>).</summary>
-    private sealed record PageDictionary(DictionaryToken Dictionary);
+    internal sealed record PageDictionary(DictionaryToken Dictionary);
 
     /// <summary>Gives PdfPig's page lookup (page tree, numbering) without PdfPig processing the page's content.</summary>
-    private sealed class PageDictionaryFactory : IPageFactory<PageDictionary>
+    internal sealed class PageDictionaryFactory : IPageFactory<PageDictionary>
     {
         public PageDictionary Create(int number, DictionaryToken dictionary, PageTreeMembers pageTreeMembers,
             NamedDestinations namedDestinations) => new(dictionary);
     }
 
-    private sealed class Walker(PdfDocument document)
+    private sealed class Walker(PdfDocument document, IReadOnlyDictionary<int, (double Sx, double Sy)>? pageFactors)
     {
         private static readonly ILog Log = new NullLog();
 
         private readonly List<PdfImageUse> _uses = [];
         private int _inline;
+        private readonly HashSet<int> _unbalanced = [];
 
         // Every image object in the file, the page thumbnails and each image's /SMask and /Mask objects (noted by
         // CheckSupported), and the images the walk reaches (ruling Q16).
@@ -140,7 +146,7 @@ public static class PdfImageScanner
             for (var number = 1; number <= document.NumberOfPages; number++) ScanPage(number);
             var header = headerVersion ?? document.Version.ToString("0.0", CultureInfo.InvariantCulture);
             var catalogVersion = (Resolve(Get(document.Structure.Catalog.CatalogDictionary, "Version")) as NameToken)?.Data;
-            return new PdfScan(HigherVersion(header, catalogVersion), document.NumberOfPages, Aggregate(), _inline, NotDrawn());
+            return new PdfScan(HigherVersion(header, catalogVersion), document.NumberOfPages, Aggregate(), _inline, NotDrawn(), _unbalanced);
         }
 
         private void ScanPage(int number)
@@ -151,8 +157,12 @@ public static class PdfImageScanner
             var operations = PageOperations(number, page);
             var pageUses = new List<(PdfObjectId Image, double Width, double Height)>();
             _inline += operations.Count(o => o is BeginInlineImage);
-            Walk(operations, resources, Matrix.Identity, 0, [], (id, m) =>
+            // Translation does not change a drawn size, so a page's scale factors alone give its start matrix.
+            var start = pageFactors != null && pageFactors.TryGetValue(number, out var factors)
+                ? new Matrix(factors.Sx, 0, 0, factors.Sy, 0, 0) : Matrix.Identity;
+            var unbalanced = Walk(operations, resources, start, 0, [], (id, m) =>
                 pageUses.Add((id, m.WidthAxis * userUnit * CmPerPoint, m.HeightAxis * userUnit * CmPerPoint)));
+            if (unbalanced) _unbalanced.Add(number);
 
             var order = new Dictionary<PdfObjectId, int>();
             foreach (var (id, width, height) in pageUses)
@@ -165,11 +175,13 @@ public static class PdfImageScanner
             }
         }
 
-        private void Walk(IReadOnlyList<IGraphicsStateOperation> operations, DictionaryToken? resources, Matrix start,
+        /// <summary>Walks one content stream; true when it has a <c>Q</c> while none of its own <c>q</c> is open.</summary>
+        private bool Walk(IReadOnlyList<IGraphicsStateOperation> operations, DictionaryToken? resources, Matrix start,
             int depth, HashSet<IndirectReference> activeForms, Action<PdfObjectId, Matrix> onImage)
         {
             var ctm = start;
             var saved = new Stack<Matrix>();
+            var unbalanced = false;
             foreach (var operation in operations)
             {
                 switch (operation)
@@ -179,6 +191,7 @@ public static class PdfImageScanner
                         break;
                     case Pop:
                         if (saved.Count > 0) ctm = saved.Pop();
+                        else unbalanced = true;
                         break;
                     case ModifyCurrentTransformationMatrix cm when cm.Value.Length >= 6:
                         ctm = new Matrix(cm.Value[0], cm.Value[1], cm.Value[2], cm.Value[3], cm.Value[4], cm.Value[5]).Then(ctm);
@@ -188,6 +201,7 @@ public static class PdfImageScanner
                         break;
                 }
             }
+            return unbalanced;
         }
 
         private void Invoke(string name, DictionaryToken? resources, Matrix ctm, int depth,
