@@ -101,10 +101,10 @@ public static class PdfImageScanner
     }
 
     /// <summary>A page as only its dictionary (see <see cref="PageDictionaryFactory"/>).</summary>
-    private sealed record PageDictionary(DictionaryToken Dictionary);
+    internal sealed record PageDictionary(DictionaryToken Dictionary);
 
     /// <summary>Gives PdfPig's page lookup (page tree, numbering) without PdfPig processing the page's content.</summary>
-    private sealed class PageDictionaryFactory : IPageFactory<PageDictionary>
+    internal sealed class PageDictionaryFactory : IPageFactory<PageDictionary>
     {
         public PageDictionary Create(int number, DictionaryToken dictionary, PageTreeMembers pageTreeMembers,
             NamedDestinations namedDestinations) => new(dictionary);
