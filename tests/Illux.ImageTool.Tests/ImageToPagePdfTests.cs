@@ -209,6 +209,42 @@ public sealed class ImageToPagePdfTests : IDisposable
         Assert.Empty(OutNames());
     }
 
+    [Theory]
+    [InlineData("png")]
+    [InlineData("tif")]
+    public async Task Run_LosslessImageWithIccProfile_ProfileBytesUnchanged(string kind)
+    {
+        // 236 × 295 px at 300 ppi: 20.0 × 25.0 mm, as ordered. A PNG with an iCCP chunk (sRGB), a CMYK TIFF with its profile.
+        var (input, profile) = kind == "png"
+            ? (TestImages.Write(Src, "a.png", 236, 295, ColorSpace.sRGB, 8, 300), TestImages.SrgbIcc)
+            : (TestImages.Write(Src, "a.tif", 236, 295, ColorSpace.CMYK, 8, 300, icc: TestImages.CmykIcc), TestImages.CmykIcc);
+        if (kind == "png")
+        {
+            using var image = new MagickImage(input);
+            image.SetProfile(new ColorProfile(TestImages.SrgbIcc));
+            image.Settings.SetDefine(MagickFormat.Png, "preserve-iCCP", true); // otherwise sRGB becomes an sRGB chunk
+            image.Write(input);
+        }
+
+        var result = await Run(input, Order(20, 25));
+
+        Assert.NotEqual(Status.Error, result.Status);
+        Assert.Equal("20 × 25 mm", PageSize(Output));
+        Assert.Equal(profile, IccStream(Output));
+    }
+
+    /// <summary>The data of the ICC stream the image's colour space refers to.</summary>
+    private static byte[] IccStream(string pdf)
+    {
+        var raw = System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(pdf));
+        var match = System.Text.RegularExpressions.Regex.Match(raw, @"/ColorSpace \[/ICCBased (\d+) 0 R\]");
+        Assert.True(match.Success, "no ICCBased colour space");
+        using var document = PdfDocument.Open(File.ReadAllBytes(pdf));
+        var stream = Assert.IsType<UglyToad.PdfPig.Tokens.StreamToken>(document.Structure.GetObject(
+            new UglyToad.PdfPig.Core.IndirectReference(int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), 0)).Data);
+        return stream.Data.ToArray();
+    }
+
     [Fact]
     public async Task Run_Lab_Fails()
     {
