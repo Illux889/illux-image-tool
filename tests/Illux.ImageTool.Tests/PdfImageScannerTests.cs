@@ -33,6 +33,18 @@ public sealed class PdfImageScannerTests : IDisposable
     }
 
     [Fact]
+    public void Scan_PageFactors_ScaleDrawnSizes()
+    {
+        var pdf = TestPdfs.OnePage(_dir, "scaled.pdf", Jpeg(), 20, 15);
+
+        var scan = PdfImageScanner.Scan(pdf, new Dictionary<int, (double Sx, double Sy)> { [1] = (1.5, 2) });
+
+        var image = Assert.Single(scan.Images);
+        Assert.Equal(30, image.WidthCm, 0.001);
+        Assert.Equal(30, image.HeightCm, 0.001);
+    }
+
+    [Fact]
     public void Scan_Rotated90_UsesImageAxes()
     {
         var scan = PdfImageScanner.Scan(TestPdfs.OnePage(_dir, "rot.pdf", Jpeg("r.jpg", 800, 400), 20, 10, rotateDegrees: 90));

@@ -30,7 +30,12 @@ public static class PdfImageScanner
     private const double SameSizeToleranceCm = 0.01;
     private const int MaxDrawExpansions = 100_000;
 
-    public static PdfScan Scan(string path)
+    /// <param name="path">The PDF.</param>
+    /// <param name="pageFactors">
+    /// Optional scale factors per 1-based page number: that page's walk starts from <c>(Sx, 0, 0, Sy, 0, 0)</c>, so the
+    /// drawn sizes are those after scaling. Pages without an entry (or null) are walked unscaled.
+    /// </param>
+    public static PdfScan Scan(string path, IReadOnlyDictionary<int, (double Sx, double Sy)>? pageFactors = null)
     {
         if (SourceImage.IsIllustratorName(path)) throw new UnsupportedImageException(SourceImage.IllustratorMessage);
         try
@@ -40,7 +45,7 @@ public static class PdfImageScanner
             stream.Position = 0;
             using var document = PdfDocument.Open(stream, new ParsingOptions { SkipMissingFonts = true });
             if (document.IsEncrypted) throw new UnsupportedImageException("encrypted PDFs are not supported");
-            return new Walker(document).Scan(headerVersion);
+            return new Walker(document, pageFactors).Scan(headerVersion);
         }
         catch (UnsupportedImageException)
         {
@@ -110,7 +115,7 @@ public static class PdfImageScanner
             NamedDestinations namedDestinations) => new(dictionary);
     }
 
-    private sealed class Walker(PdfDocument document)
+    private sealed class Walker(PdfDocument document, IReadOnlyDictionary<int, (double Sx, double Sy)>? pageFactors)
     {
         private static readonly ILog Log = new NullLog();
 
@@ -151,7 +156,10 @@ public static class PdfImageScanner
             var operations = PageOperations(number, page);
             var pageUses = new List<(PdfObjectId Image, double Width, double Height)>();
             _inline += operations.Count(o => o is BeginInlineImage);
-            Walk(operations, resources, Matrix.Identity, 0, [], (id, m) =>
+            // Translation does not change a drawn size, so a page's scale factors alone give its start matrix.
+            var start = pageFactors != null && pageFactors.TryGetValue(number, out var factors)
+                ? new Matrix(factors.Sx, 0, 0, factors.Sy, 0, 0) : Matrix.Identity;
+            Walk(operations, resources, start, 0, [], (id, m) =>
                 pageUses.Add((id, m.WidthAxis * userUnit * CmPerPoint, m.HeightAxis * userUnit * CmPerPoint)));
 
             var order = new Dictionary<PdfObjectId, int>();
