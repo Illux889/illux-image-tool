@@ -260,6 +260,144 @@ public sealed class BatchTests : IDisposable
         Assert.Equal("Result: Error (3 files)", lines[3]);
     }
 
+    // ---- result file (design spec 6.4) ----
+
+    /// <summary>A plain-colour JPEG of 2362 × 2953 px: 200 × 250 mm at 300 ppi, 202.7 × 253.4 mm at 296 ppi.</summary>
+    private string Portrait(string name, double ppi)
+    {
+        var path = Path.Combine(_dir, "in", name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var image = new MagickImage(MagickColors.SkyBlue, 2362, 2953);
+        image.Density = new Density(ppi, ppi, DensityUnit.PixelsPerInch);
+        image.Write(path, MagickFormat.Jpeg);
+        return path;
+    }
+
+    private static ProcessingOptions WithResult(PageSize? page = null) =>
+        ProcessingOptions.Default with { Page = page, WriteResult = true };
+
+    private System.Xml.Linq.XElement ResultOf(string baseName) =>
+        System.Xml.Linq.XDocument.Load(Path.Combine(Out, baseName + ".result.xml")).Root!;
+
+    private static string[] LogLines(StringWriter log) =>
+        log.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+
+    [Fact]
+    public async Task Batch_WriteResult_OneResultPerInput_AndStatusInLog()
+    {
+        var empty = Path.Combine(_dir, "in", "empty.jpg");
+        var inputs = new[] { Portrait("right.jpg", 300), Portrait("wrong.jpg", 296), empty };
+        File.WriteAllBytes(empty, []);
+        var log = new StringWriter();
+
+        var status = await Run(inputs, Out, log, WithResult(new PageSize(200, 250, 0)));
+
+        Assert.Equal(Status.Error, status);
+        Assert.Equal(["empty.result.xml", "right.pdf", "right.result.xml", "wrong.pdf", "wrong.result.xml"], OutNames());
+        Assert.Equal("READY", ResultOf("right").Element("status")!.Value);
+        Assert.Equal("right.pdf", ResultOf("right").Element("output")!.Value);
+        Assert.Equal("FIXED", ResultOf("wrong").Element("status")!.Value);
+        Assert.Equal("200 × 250 mm", ResultOf("wrong").Element("size")!.Value);
+        Assert.Equal("FAILED", ResultOf("empty").Element("status")!.Value);
+        Assert.Equal("", ResultOf("empty").Element("output")!.Value);
+        Assert.NotEqual("", ResultOf("empty").Element("details")!.Value);
+        var lines = LogLines(log);
+        Assert.Equal(4, lines.Length);
+        Assert.StartsWith("right.jpg: READY: ", lines[0]);
+        Assert.Contains("no change needed", lines[0]);
+        Assert.StartsWith("wrong.jpg: FIXED: the image: 202.7 × 253.4 mm → 200 × 250 mm", lines[1]);
+        Assert.StartsWith("ERROR: empty.jpg: FAILED: ", lines[2]);
+        Assert.Equal("Result: Error (3 files)", lines[3]);
+    }
+
+    [Fact]
+    public async Task Batch_WriteResult_WarningIsFixed_ExitCodeStaysWarning()
+    {
+        var log = new StringWriter();
+
+        var status = await Run([Jpeg("b.jpg", ppi: null)], Out, log, WithResult());
+
+        Assert.Equal(Status.Warning, status);
+        Assert.Equal(["b.jpg", "b.result.xml"], OutNames());
+        Assert.Equal("FIXED", ResultOf("b").Element("status")!.Value);
+        Assert.Equal("", ResultOf("b").Element("ordered")!.Value);
+        Assert.StartsWith("WARNING: b.jpg: FIXED: no resolution stored — assumed 72 ppi; ", LogLines(log)[0]);
+    }
+
+    [Fact]
+    public async Task Batch_WithoutNewParameters_NoResultFile_LogUnchanged()
+    {
+        var inputs = new[] { Jpeg("a.jpg", ppi: 300), Jpeg("b.jpg", ppi: null), Corrupt("c.jpg") };
+        var log = new StringWriter();
+
+        var status = await Run(inputs, Out, log);
+
+        Assert.Equal(Status.Error, status);
+        Assert.Equal(["a.jpg", "b.jpg"], OutNames());
+        var lines = LogLines(log);
+        Assert.Equal("a.jpg: ppi inside 250–350 (rule \"Small\") — not resampled; no change needed", lines[0]);
+        Assert.StartsWith("WARNING: b.jpg: no resolution stored — assumed 72 ppi; ", lines[1]);
+        Assert.StartsWith("ERROR: c.jpg: ", lines[2]);
+        Assert.DoesNotContain("READY", log.ToString());
+        Assert.DoesNotContain("FIXED", log.ToString());
+        Assert.DoesNotContain("FAILED", log.ToString());
+    }
+
+    [Fact]
+    public async Task Batch_WriteResult_CannotWrite_IsError_OutputRemoved()
+    {
+        Directory.CreateDirectory(Path.Combine(Out, "a.result.xml")); // a folder of that name: the file cannot be moved there
+        var log = new StringWriter();
+
+        var status = await Run([Jpeg("a.jpg", ppi: 300), Jpeg("b.jpg", ppi: 300)], Out, log, WithResult());
+
+        Assert.Equal(Status.Error, status);
+        Assert.Equal(["a.result.xml", "b.jpg", "b.result.xml"], OutNames()); // a.jpg is not left without its result
+        var lines = LogLines(log);
+        Assert.StartsWith("ERROR: a.jpg: FAILED: ", lines[0]);
+        Assert.Contains("; cannot write the result file (", lines[0]);
+        Assert.DoesNotContain("   at ", log.ToString());
+        Assert.StartsWith("b.jpg: READY: ", lines[1]);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("below-a-file")]
+    public async Task Batch_WriteResult_NoOutputFolder_IsError_NothingWritten(string folder)
+    {
+        var input = Jpeg("a.jpg", ppi: 300);
+        var outputFolder = folder == "below-a-file" ? Path.Combine(input, "sub") : folder;
+        var log = new StringWriter();
+
+        var status = await Run([input], outputFolder, log, WithResult());
+
+        Assert.Equal(Status.Error, status);
+        var line = LogLines(log)[0];
+        Assert.StartsWith("ERROR: a.jpg: FAILED: ", line);
+        Assert.EndsWith("; cannot write the result file (no output folder)", line);
+        Assert.False(File.Exists(Path.Combine(Environment.CurrentDirectory, "a.result.xml")));
+        Assert.Equal(["a.jpg"], Directory.GetFileSystemEntries(Path.Combine(_dir, "in")).Select(p => Path.GetFileName(p)!).ToArray());
+    }
+
+    [Fact]
+    public async Task Batch_WriteResult_SameBaseName_SecondIsError_FirstResultKept()
+    {
+        var inputs = new[]
+        {
+            Jpeg("a.jpg", ppi: 300),
+            TestImages.Write(Path.Combine(_dir, "in"), "a.tif", 60, 40, ColorSpace.sRGB, 8, 300),
+        };
+        var log = new StringWriter();
+
+        var status = await Run(inputs, Out, log, WithResult());
+
+        Assert.Equal(Status.Error, status);
+        Assert.Equal(["a.jpg", "a.result.xml"], OutNames());
+        Assert.Equal("a.jpg", ResultOf("a").Element("input")!.Value);
+        Assert.Equal("ERROR: a.tif: FAILED: result file name 'a.result.xml' is already used by another file in this batch", LogLines(log)[1]);
+    }
+
     [Fact]
     public async Task Batch_NoInputs_IsWarning()
     {

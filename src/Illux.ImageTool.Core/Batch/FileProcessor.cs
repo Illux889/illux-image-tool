@@ -17,7 +17,10 @@ public enum NamePolicy
 }
 
 /// <param name="Outputs">Final paths of the files written (empty for an Error).</param>
-public sealed record FileResult(string Input, Status Status, IReadOnlyList<string> Messages, IReadOnlyList<string> Outputs);
+/// <param name="Corrected">The pipeline changed something that was asked to be right (<see cref="Imaging.PipelineResult.Changed"/>).</param>
+/// <param name="FinalSize">The final page size when a page size was ordered (<see cref="Imaging.PipelineResult.FinalSize"/>); otherwise null.</param>
+public sealed record FileResult(
+    string Input, Status Status, IReadOnlyList<string> Messages, IReadOnlyList<string> Outputs, bool Corrected = false, string? FinalSize = null);
 
 /// <summary>
 /// Processes one input file into the output folder following the AE output contract (spec 6): the output(s) are
@@ -120,7 +123,7 @@ public static class FileProcessor
             if (targetPdf is not null) moved.Add(MoveIntoPlace(tempPdf, Path.Combine(outputFolder, targetPdf), overwrite, staged));
 
             foreach (var name in new[] { targetImage, targetPdf }.OfType<string>()) claimedNames.Add(name);
-            return new FileResult(inputPath, result.Status, messages, moved);
+            return new FileResult(inputPath, result.Status, messages, moved, result.Changed, result.FinalSize);
         }
         catch (OperationCanceledException)
         {
@@ -238,7 +241,7 @@ public static class FileProcessor
     }
 
     /// <summary>A human-readable one-line reason: no stack trace, and the cases AE operators will meet in words.</summary>
-    private static string Describe(Exception ex) => ex switch
+    internal static string Describe(Exception ex) => ex switch
     {
         OutOfMemoryException or MagickResourceLimitErrorException => "not enough memory to process this image",
         ImageTooLargeException or UnsupportedImageException => FirstLine(ex.Message),

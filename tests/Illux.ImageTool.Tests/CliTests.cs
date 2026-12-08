@@ -124,6 +124,50 @@ public sealed class CliTests : AppRootTestBase
         Assert.Equal(["empty.pdf", "fine.pdf"], OutNames());
     }
 
+    /// <summary>A plain-colour JPEG of 2362 × 2953 px at 300 ppi: 200 × 250 mm.</summary>
+    private string Portrait300(string name, string folder)
+    {
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, name);
+        using var image = new MagickImage(MagickColors.SkyBlue, 2362, 2953);
+        image.Density = new Density(300, 300, DensityUnit.PixelsPerInch);
+        image.Write(path, MagickFormat.Jpeg);
+        return path;
+    }
+
+    private static string PageSize(string pdf)
+    {
+        var geometry = Assert.Single(Illux.ImageTool.Pdf.Input.PdfPages.Read(pdf)).Geometry;
+        var box = geometry.Measured;
+        return PageSizing.Mm((box.X1 - box.X0) * geometry.UserUnit * PageSizing.MmPerPoint, (box.Y1 - box.Y0) * geometry.UserUnit * PageSizing.MmPerPoint);
+    }
+
+    [Fact]
+    public async Task Cli_Ae_PageParameters_EndToEnd()
+    {
+        var jpg = Portrait300("photo.jpg", In);
+        var pdf = TestPdfs.OnePage(In, "card.pdf", Portrait300("drawn.jpg", Path.Combine(Dir, "src")), 20, 25);
+
+        var (exit, output) = await Run("ae", $"{jpg};{pdf}", Out, "width=200", "height=250", "enlarge=1");
+
+        Assert.Equal(0, exit);
+        Assert.Equal(["card.pdf", "card.result.xml", "photo.pdf", "photo.result.xml"], OutNames());
+        Assert.Equal("202 × 252 mm", PageSize(Path.Combine(Out, "photo.pdf")));
+        Assert.Equal("202 × 252 mm", PageSize(Path.Combine(Out, "card.pdf")));
+        foreach (var (name, input, outputName) in new[] { ("photo", "photo.jpg", "photo.pdf"), ("card", "card.pdf", "card.pdf") })
+        {
+            var root = System.Xml.Linq.XDocument.Load(Path.Combine(Out, name + ".result.xml")).Root!;
+            Assert.Equal("READY", root.Element("status")!.Value);
+            Assert.Equal(input, root.Element("input")!.Value);
+            Assert.Equal(outputName, root.Element("output")!.Value);
+            Assert.Equal("200 × 250 mm", root.Element("ordered")!.Value);
+            Assert.Equal("202 × 252 mm", root.Element("size")!.Value);
+        }
+        Assert.Contains("photo.jpg: READY: ", output);
+        Assert.Contains("card.pdf: READY: ", output);
+        Assert.Contains("Result: OK (2 files)", output);
+    }
+
     [Fact]
     public async Task Cli_Run_Folder()
     {
