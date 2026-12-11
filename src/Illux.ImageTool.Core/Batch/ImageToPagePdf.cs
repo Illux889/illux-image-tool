@@ -1,6 +1,7 @@
 using Illux.ImageTool.Imaging;
 using Illux.ImageTool.Options;
 using Illux.ImageTool.Pdf;
+using Illux.ImageTool.Pdf.Input;
 
 namespace Illux.ImageTool.Batch;
 
@@ -15,7 +16,11 @@ namespace Illux.ImageTool.Batch;
 /// <item>The work copy is written as a page of the final size (<see cref="PdfImageWriter.WriteAtSize"/>: a JPEG copied as
 /// it is, other formats lossless, the colour profile unchanged or the file fails).</item>
 /// </list>
-/// Converting to PDF and the requested enlargement do not count as changes; scaling to the order does.
+/// With a wallpaper cut (<see cref="PageSize.Cut"/>, wallpaper-cut design 6.2-6.4) the size check is
+/// <see cref="PageSizing.PlanCut"/> on the displayed image, the image work is judged at the size before cutting, and the
+/// work copy is written as a page of that size into a temporary PDF in the work folder, which is then cut exactly like a
+/// PDF page (<see cref="PdfPageScaling"/>, <see cref="PdfPipeline.CopyOrScale"/>) into the final PDF.
+/// Converting to PDF and the requested enlargement do not count as changes; scaling to the order (and a cut) does.
 /// </summary>
 public static class ImageToPagePdf
 {
@@ -40,6 +45,10 @@ public static class ImageToPagePdf
         var workImage = Path.Combine(workFolder, Path.GetFileNameWithoutExtension(inputPath) + ".image" + Path.GetExtension(inputPath));
         if (SamePath(pdfPath, inputPath) || SamePath(pdfPath, workImage))
             throw new ArgumentException("The PDF path must differ from the input and the work image.", nameof(pdfPath));
+        // With a cut, the page at the size before cutting is written here first, then cut into the PDF.
+        var uncutPdf = order.Cut is null ? null : Path.Combine(workFolder, Path.GetFileNameWithoutExtension(inputPath) + ".uncut.pdf");
+        if (uncutPdf is not null && SamePath(pdfPath, uncutPdf))
+            throw new ArgumentException("The PDF path must differ from the uncut PDF in the work folder.", nameof(pdfPath));
         ct.ThrowIfCancellationRequested();
 
         MagickSetup.Configure();
@@ -62,15 +71,18 @@ public static class ImageToPagePdf
         var storedHeightMm = source.Height / own.Y * MmPerInch;
         var (widthMm, heightMm) = turned ? (storedHeightMm, storedWidthMm) : (storedWidthMm, storedHeightMm);
         var displayed = new PageBox(0, 0, widthMm / PageSizing.MmPerPoint, heightMm / PageSizing.MmPerPoint);
-        var plan = PageSizing.Plan(new PageGeometry(displayed, 0, 1), order, 1);
+        var geometry = new PageGeometry(displayed, 0, 1);
+        var plan = order.Cut is null ? PageSizing.Plan(geometry, order, 1) : PageSizing.PlanCut(geometry, order, 1);
         if (plan.Failure is { } failure) return Failed(pdfPath, TheImage(failure));
         if (plan.Change is { } change) messages.Insert(0, TheImage(change));
 
-        // The ppi is judged at the ordered size (before the enlargement), along the stored axes.
+        // The ppi is judged at the ordered size (before the enlargement), or with a cut at the size before cutting, along
+        // the stored axes.
         var drawn = own;
         if (plan.Corrected)
         {
-            var (orderedStoredWidthMm, orderedStoredHeightMm) = turned ? (order.HeightMm, order.WidthMm) : (order.WidthMm, order.HeightMm);
+            var (targetWidthMm, targetHeightMm) = order.Cut is { } cut ? (cut.FullWidthMm, cut.FullHeightMm) : (order.WidthMm, order.HeightMm);
+            var (orderedStoredWidthMm, orderedStoredHeightMm) = turned ? (targetHeightMm, targetWidthMm) : (targetWidthMm, targetHeightMm);
             drawn = new Resolution(source.Width / (orderedStoredWidthMm / MmPerInch), source.Height / (orderedStoredHeightMm / MmPerInch));
         }
 
@@ -80,8 +92,15 @@ public static class ImageToPagePdf
             if (result.Status == Status.Error) return Failed(pdfPath, [.. messages, .. result.Messages]);
 
             ct.ThrowIfCancellationRequested();
-            await Task.Run(() => PdfImageWriter.WriteAtSize(workImage, plan.FinalWidthMm, plan.FinalHeightMm, pdfPath), ct)
-                .ConfigureAwait(false);
+            if (uncutPdf is null)
+            {
+                await Task.Run(() => PdfImageWriter.WriteAtSize(workImage, plan.FinalWidthMm, plan.FinalHeightMm, pdfPath), ct)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Run(() => WriteCut(workImage, uncutPdf, pdfPath, order, ct), ct).ConfigureAwait(false);
+            }
 
             // A page scaled to the order is a change, so the image pipeline's "no change needed" would contradict it.
             messages.AddRange(plan.Corrected ? result.Messages.Where(m => m != "no change needed") : result.Messages);
@@ -93,7 +112,23 @@ public static class ImageToPagePdf
         finally
         {
             TryDelete(workImage);
+            if (uncutPdf is not null) TryDelete(uncutPdf);
         }
+    }
+
+    /// <summary>
+    /// Writes the work image as a page of the size before cutting into <paramref name="uncutPdf"/>, then cuts that page
+    /// into <paramref name="pdfPath"/> exactly as a PDF page is cut (<see cref="PdfPageScaling"/> and
+    /// <see cref="PdfPipeline.CopyOrScale"/>).
+    /// </summary>
+    private static void WriteCut(string workImage, string uncutPdf, string pdfPath, PageSize order, CancellationToken ct)
+    {
+        var cut = order.Cut ?? throw new ArgumentException("The order has no wallpaper cut.", nameof(order));
+        PdfImageWriter.WriteAtSize(workImage, cut.FullWidthMm, cut.FullHeightMm, uncutPdf);
+        ct.ThrowIfCancellationRequested();
+        var scaling = PdfPageScaling.Plan(uncutPdf, order);
+        scaling.Check(PdfImageScanner.Scan(uncutPdf));
+        PdfPipeline.CopyOrScale(uncutPdf, pdfPath, scaling.Transforms, ct);
     }
 
     /// <summary><see cref="PageSizing"/>'s messages name <c>page 1</c>; for an image file they name <c>the image</c>.</summary>

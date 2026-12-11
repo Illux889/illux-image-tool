@@ -158,9 +158,9 @@ public static class PdfPipeline
 
     /// <summary>
     /// No image changed: the PDF is copied byte for byte, or, when pages are scaled, rewritten with only the page
-    /// transforms.
+    /// transforms. Also cuts the one-page PDF an image file becomes (<see cref="Batch.ImageToPagePdf"/>).
     /// </summary>
-    private static void CopyOrScale(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfPageTransform> pages,
+    internal static void CopyOrScale(string inputPdf, string outputPdf, IReadOnlyDictionary<PdfObjectId, PdfPageTransform> pages,
         CancellationToken ct)
     {
         if (pages.Count == 0)
