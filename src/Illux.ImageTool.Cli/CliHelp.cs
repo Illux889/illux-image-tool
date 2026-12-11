@@ -46,8 +46,17 @@ public static class CliHelp
           enlarge=MM           Make the page this much bigger on every side (at most 10), for example 1
                                turns 200 x 250 mm into 202 x 252 mm. Needs width and height. enlarge=0, or
                                no enlarge at all, means no enlargement.
+          fullwidth=MM         Wallpaper cut: width of the artwork before cutting.
+          fullheight=MM        Wallpaper cut: height of the artwork before cutting.
+          cutleft=MM           Wallpaper cut: how much is cut off on the left (0 is allowed).
+          cuttop=MM            Wallpaper cut: how much is cut off at the top (0 is allowed).
+                               The four come together and need width and height (the part that is kept).
+                               The whole page is the artwork: it is scaled to fullwidth x fullheight, cut,
+                               and enlarged. The file is FIXED, or FAILED when it does not fit.
+          unit=mm|cm           Unit of width, height, fullwidth, fullheight, cutleft and cuttop. Default mm.
+                               enlarge is always in mm.
           result               Write <input name>.result.xml per file with the status READY, FIXED or FAILED.
-                               width and height switch it on too. Without any of these four nothing changes.
+                               width, height and the wallpaper cut switch it on too. Without any of them nothing changes.
                                With it, a PDF without images is not a warning, so it can be READY.
 
         8bit, resample and baseline are the operations. If none of them is given, all three run.

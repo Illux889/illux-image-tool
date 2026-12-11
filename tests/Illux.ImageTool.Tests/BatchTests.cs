@@ -337,6 +337,50 @@ public sealed class BatchTests : IDisposable
         Assert.Equal("card.pdf: READY: no images found", LogLines(log)[0]);
     }
 
+    private static string Pt(double mm) => (mm * 72 / 25.4).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>A 100 × 50 mm page with an H on it, no images.</summary>
+    private string Wallpaper() =>
+        TestPdfs.Bodies(Path.Combine(_dir, "in"), "card.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {Pt(100)} {Pt(50)}] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            TestPdfs.StreamBody("", $"BT /F1 12 Tf {Pt(40)} {Pt(30)} Td (H) Tj ET"));
+
+    private static PageSize CutOrder(double cutLeftMm = 10) => new(80, 40, 1, new WallpaperCut(110, 55, cutLeftMm, 5));
+
+    [Fact]
+    public async Task Batch_Wallpaper_ResultFixed()
+    {
+        var log = new StringWriter();
+
+        var status = await Run([Wallpaper()], Out, log, WithResult(CutOrder()));
+
+        Assert.Equal(Status.Ok, status);
+        Assert.Equal(["card.pdf", "card.result.xml"], OutNames());
+        var result = ResultOf("card");
+        Assert.Equal("FIXED", result.Element("status")!.Value);
+        Assert.Equal("80 × 40 mm", result.Element("ordered")!.Value);
+        Assert.Equal("82 × 42 mm", result.Element("size")!.Value);
+        Assert.StartsWith("card.pdf: FIXED: page 1: 100.0 × 50.0 mm → 110 × 55 mm, cut 10 mm left and 5 mm top to 80 × 40 mm", LogLines(log)[0]);
+    }
+
+    [Fact]
+    public async Task Batch_Wallpaper_DoesNotFit_FailedWithResultFile()
+    {
+        var log = new StringWriter();
+
+        var status = await Run([Wallpaper()], Out, log, WithResult(CutOrder(cutLeftMm: 31)));
+
+        Assert.Equal(Status.Error, status);
+        Assert.Equal(["card.result.xml"], OutNames());
+        var result = ResultOf("card");
+        Assert.Equal("FAILED", result.Element("status")!.Value);
+        Assert.Contains("cut does not fit: cut left 31 mm + width 80 mm is more than the width before cutting 110 mm", result.Element("details")!.Value);
+        Assert.StartsWith("ERROR: card.pdf: FAILED: ", LogLines(log)[0]);
+    }
+
     [Fact]
     public async Task Batch_WithoutNewParameters_NoResultFile_LogUnchanged()
     {

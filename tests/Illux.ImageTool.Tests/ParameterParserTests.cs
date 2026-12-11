@@ -232,4 +232,92 @@ public class ParameterParserTests
         Assert.Equal(Status.Warning, Status.Ok.Worst(Status.Warning));
         Assert.Equal(Status.Error, Status.Error.Worst(Status.Warning));
     }
+
+    [Fact]
+    public void Parse_Wallpaper_Cm_AllInMillimetres()
+    {
+        var o = ParameterParser.Parse(["width=300", "height=155,4", "fullwidth=330", "fullheight=171.05",
+            "cutleft=17,35", "cuttop=8.3", "unit=CM", "enlarge=1"]);
+        Assert.Equal(new PageSize(3000, 1554, 1, new WallpaperCut(3300, 1710.5, 173.5, 83)), o.Page, new PageSizeComparer(1e-9));
+        Assert.True(o.WriteResult);
+    }
+
+    [Fact]
+    public void Parse_UnitCm_PlainOrder_EnlargeStaysMillimetres()
+    {
+        var o = ParameterParser.Parse(["width=20", "height=25", "enlarge=1", "unit=cm"]);
+        Assert.Equal(new PageSize(200, 250, 1), o.Page);
+    }
+
+    [Fact]
+    public void Parse_CutZero_Allowed() =>
+        Assert.Equal(0, ParameterParser.Parse(["width=100", "height=50", "fullwidth=100", "fullheight=50", "cutleft=0", "cuttop=0"]).Page!.Cut!.CutLeftMm);
+
+    [Theory]
+    [InlineData("fullwidth=330")]                                   // one to three of the four
+    [InlineData("fullwidth=330", "fullheight=171", "cutleft=1")]
+    public void Parse_CutIncomplete_Error(params string[] cut) =>
+        Assert.Contains("fullwidth, fullheight, cutleft and cuttop", Assert.Throws<ParameterException>(
+            () => ParameterParser.Parse(["width=300", "height=155", .. cut])).Message);
+
+    [Fact]
+    public void Parse_CutWithoutWidth_Error() =>
+        Assert.Contains("need width and height", Assert.Throws<ParameterException>(
+            () => ParameterParser.Parse(["fullwidth=330", "fullheight=171", "cutleft=1", "cuttop=1"])).Message);
+
+    [Theory]
+    [InlineData("unit=m")] [InlineData("unit")] [InlineData("fullwidth=0")] [InlineData("cutleft=-1")]
+    [InlineData("cuttop=x")] [InlineData("fullwidth=1501")]  // 1501 cm with unit=cm is above 15,000 mm
+    public void Parse_CutBadValue_Error(string bad) =>
+        Assert.Throws<ParameterException>(() => ParameterParser.Parse(
+            ["width=10", "height=10", "fullwidth=20", "fullheight=20", "cutleft=1", "cuttop=1", "unit=cm", bad]));
+
+    [Theory]
+    [InlineData("width=abc", "Invalid value in 'width=abc': expected a number of millimetres above 0 and at most 15000.")]
+    [InlineData("height=15001", "Invalid value in 'height=15001': expected a number of millimetres above 0 and at most 15000.")]
+    public void Parse_BadSize_KeepsTheOldMillimetreWording(string bad, string message) =>
+        Assert.Equal(message, Assert.Throws<ParameterException>(() => ParameterParser.Parse(["width=10", "height=10", bad])).Message);
+
+    // 0.4.0 checked a size where it stands in the list: the first error wins, a later good value does not hide a bad one.
+    [Theory]
+    [InlineData("width=abc", "width=200", "height=250")]
+    [InlineData("width=abc", "foo")]
+    [InlineData("width=abc", "quality=0")]
+    [InlineData("width=abc", "enlarge=20")]
+    public void Parse_BadSize_IsReportedAtItsPlace(params string[] ticket) =>
+        Assert.Equal("Invalid value in 'width=abc': expected a number of millimetres above 0 and at most 15000.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(ticket)).Message);
+
+    [Fact]
+    public void Parse_Cm_OverLimit_NamesCentimetres() =>
+        Assert.Equal("Invalid value in 'fullwidth=1500.5': expected a number of centimetres above 0 and at most 1500.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(
+                ["width=10", "height=10", "fullwidth=1500.5", "fullheight=20", "cutleft=1", "cuttop=1", "unit=cm"])).Message);
+
+    [Fact]
+    public void Parse_BadCutOffset_KeepsTheOldWording() =>
+        Assert.Equal("Invalid value in 'cutleft=-1': expected a number of millimetres from 0 and at most 15000.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(["cutleft=-1"])).Message);
+
+    [Fact]
+    public void Parse_BadSize_Cm_NamesCentimetres() =>
+        Assert.Equal("Invalid value in 'width=1501': expected a number of centimetres above 0 and at most 1500.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(["width=1501", "height=10", "unit=cm"])).Message);
+
+    private sealed class PageSizeComparer(double tolerance) : IEqualityComparer<PageSize?>
+    {
+        public bool Equals(PageSize? a, PageSize? b)
+        {
+            if (a is null || b is null) return a is null && b is null;
+            return Near(a.WidthMm, b.WidthMm) && Near(a.HeightMm, b.HeightMm) && Near(a.EnlargeMm, b.EnlargeMm)
+                && (a.Cut is null || b.Cut is null
+                    ? a.Cut is null && b.Cut is null
+                    : Near(a.Cut.FullWidthMm, b.Cut.FullWidthMm) && Near(a.Cut.FullHeightMm, b.Cut.FullHeightMm)
+                      && Near(a.Cut.CutLeftMm, b.Cut.CutLeftMm) && Near(a.Cut.CutTopMm, b.Cut.CutTopMm));
+        }
+
+        public int GetHashCode(PageSize? obj) => 0;
+
+        private bool Near(double x, double y) => Math.Abs(x - y) <= tolerance;
+    }
 }

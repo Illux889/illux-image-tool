@@ -2,6 +2,7 @@ using ImageMagick;
 using Illux.ImageTool.Batch;
 using Illux.ImageTool.Imaging;
 using Illux.ImageTool.Options;
+using Illux.ImageTool.Pdf;
 using Illux.ImageTool.Pdf.Input;
 using UglyToad.PdfPig;
 
@@ -264,6 +265,184 @@ public sealed class ImageToPagePdfTests : IDisposable
         Assert.Empty(result.Outputs);
         Assert.Empty(OutNames()); // no PDF and no temporary folder left
     }
+
+    // ---- wallpaper cut (wallpaper-cut design 6.2-6.4) ----
+
+    /// <summary>80 × 40 mm with 1 mm enlargement, cut 10 mm left and 5 mm top from 110 × 55 mm (as the PDF tests).</summary>
+    private static ProcessingOptions CutOrder(double fullHeightMm = 55, double cutLeftMm = 10) =>
+        ProcessingOptions.Default with { Page = new PageSize(80, 40, 1, new WallpaperCut(110, fullHeightMm, cutLeftMm, 5)) };
+
+    private const string CutChange = "the image: 110.0 × 55.0 mm → 110 × 55 mm, cut 10 mm left and 5 mm top to 80 × 40 mm";
+
+    /// <summary>
+    /// The one image as drawn on page 1, in mm: its displayed left edge from the page's left, its displayed top edge
+    /// above the page's top (negative: below), its width and height. The page has no /Rotate; an image turned by its
+    /// matrix (EXIF 5-8) has a turned bounding box, so the extent of its corners is taken.
+    /// </summary>
+    private static (double Left, double AboveTop, double Width, double Height) ImageBoundsMm(string pdf)
+    {
+        using var document = PdfDocument.Open(File.ReadAllBytes(pdf));
+        var page = document.GetPage(1);
+        var box = Assert.Single(page.GetImages()).BoundingBox;
+        var corners = new[] { box.BottomLeft, box.BottomRight, box.TopLeft, box.TopRight };
+        double left = corners.Min(c => c.X), right = corners.Max(c => c.X);
+        double bottom = corners.Min(c => c.Y), top = corners.Max(c => c.Y);
+        const double mm = 25.4 / 72;
+        return (left * mm, (top - page.Height) * mm, (right - left) * mm, (top - bottom) * mm);
+    }
+
+    /// <summary>
+    /// The image's displayed top-left lies 10 × 82/80 mm left of and 5 × 42/40 mm above the page's top-left; the whole
+    /// 110 × 55 mm image is enlarged by 82/80 × 42/40.
+    /// </summary>
+    private static void AssertCutPlacement(string pdf)
+    {
+        var (left, aboveTop, width, height) = ImageBoundsMm(pdf);
+        Assert.Equal(-10 * 82 / 80.0, left, 0.01);
+        Assert.Equal(5 * 42 / 40.0, aboveTop, 0.01);
+        Assert.Equal(110 * 82 / 80.0, width, 0.01);
+        Assert.Equal(55 * 42 / 40.0, height, 0.01);
+    }
+
+    [Fact]
+    public async Task RunAsync_Cut_Jpeg()
+    {
+        // 1100 × 550 px at 254 ppi: 110 × 55 mm, the size before cutting, at 254 ppi (rule Small): not resampled.
+        var input = TestImages.Write(Src, "a.jpg", 1100, 550, ColorSpace.sRGB, 8, 254, icc: TestImages.SrgbIcc);
+
+        var result = await Run(input, CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.DoesNotContain("no change needed", result.Messages);
+        Assert.False(Resampled(result));
+        Assert.Equal(254, result.FinalResolution.X, 0.01);
+        Assert.Equal(254, result.FinalResolution.Y, 0.01);
+        Assert.Equal("82 × 42 mm", result.FinalSize);
+        Assert.Equal("82 × 42 mm", PageSize(Output));
+        Assert.Equal(File.ReadAllBytes(input), ImageData(Output)); // the JPEG goes in as it is
+        Assert.Equal(TestImages.SrgbIcc, IccStream(Output));
+        AssertCutPlacement(Output);
+        Assert.Empty(Directory.GetFileSystemEntries(Work)); // the work image and the uncut PDF are removed
+        Assert.Equal(["a.pdf"], OutNames());
+    }
+
+    [Theory]
+    [InlineData("png")]
+    [InlineData("tif")]
+    public async Task RunAsync_Cut_Lossless_ProfileBytesUnchanged(string kind)
+    {
+        // 1100 × 550 px at 254 ppi: 110 × 55 mm before cutting. A PNG with an iCCP chunk (sRGB), a CMYK TIFF with its profile.
+        var (input, profile) = kind == "png"
+            ? (TestImages.Write(Src, "a.png", 1100, 550, ColorSpace.sRGB, 8, 254), TestImages.SrgbIcc)
+            : (TestImages.Write(Src, "a.tif", 1100, 550, ColorSpace.CMYK, 8, 254, icc: TestImages.CmykIcc), TestImages.CmykIcc);
+        if (kind == "png")
+        {
+            using var image = new MagickImage(input);
+            image.SetProfile(new ColorProfile(TestImages.SrgbIcc));
+            image.Settings.SetDefine(MagickFormat.Png, "preserve-iCCP", true); // otherwise sRGB becomes an sRGB chunk
+            image.Write(input);
+        }
+
+        var result = await Run(input, CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.False(Resampled(result));
+        Assert.Equal("82 × 42 mm", result.FinalSize);
+        Assert.Equal("82 × 42 mm", PageSize(Output));
+        Assert.Equal(profile, IccStream(Output));
+        AssertCutPlacement(Output);
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+        Assert.Equal(["a.pdf"], OutNames());
+    }
+
+    [Fact]
+    public async Task RunAsync_Cut_JudgedAtFullSize()
+    {
+        // 1000 × 500 px at 254 ppi is 100 × 50 mm; stretched to 110 × 55 mm it is 230.9 ppi: resampled to 300 ppi there.
+        var input = Jpeg("a.jpg", 1000, 500, 254);
+
+        var result = await Run(input, CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal("the image: 100.0 × 50.0 mm → 110 × 55 mm, cut 10 mm left and 5 mm top to 80 × 40 mm", result.Messages[0]);
+        Assert.True(Resampled(result));
+        Assert.Equal("82 × 42 mm", PageSize(Output));
+        using (var document = PdfDocument.Open(File.ReadAllBytes(Output)))
+        {
+            var image = Assert.Single(document.GetPage(1).GetImages());
+            Assert.Equal((1299, 650), (image.WidthInSamples, image.HeightInSamples));
+        }
+        AssertCutPlacement(Output);
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+    }
+
+    [Fact]
+    public async Task RunAsync_Cut_WrongProportions_Fails()
+    {
+        var input = Jpeg("a.jpg", 1100, 550, 254);
+
+        var result = await Run(input, CutOrder(fullHeightMm: 60));
+
+        Assert.Equal(Status.Error, result.Status);
+        Assert.Equal(["the image is 110.0 × 55.0 mm, before cutting 110 × 60 mm: proportions differ, not scaled"], result.Messages);
+        Assert.Empty(OutNames());
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+    }
+
+    [Fact]
+    public async Task RunAsync_Cut_DoesNotFit_Fails()
+    {
+        var input = Jpeg("a.jpg", 1100, 550, 254);
+
+        var result = await Run(input, CutOrder(cutLeftMm: 31));
+
+        Assert.Equal(Status.Error, result.Status);
+        Assert.Equal(["the image: cut does not fit: cut left 31 mm + width 80 mm is more than the width before cutting 110 mm"],
+            result.Messages);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task RunAsync_Cut_Exif6()
+    {
+        // Stored 550 × 1100 px (portrait), EXIF 6: displayed 110 × 55 mm, which is what the cut is measured on.
+        var input = Jpeg("a.jpg", 550, 1100, 254, orientation: 6);
+
+        var result = await Run(input, CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.False(Resampled(result));
+        Assert.Equal("82 × 42 mm", PageSize(Output));
+        Assert.Equal(File.ReadAllBytes(input), ImageData(Output));
+        AssertCutPlacement(Output);
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+    }
+
+    [Fact]
+    public async Task RunAsync_WithoutCut_Unchanged()
+    {
+        // A plain width/height order is still written in one step: the same PDF as PdfImageWriter.WriteAtSize writes for
+        // the input (apart from its creation date), and nothing is left in the work folder.
+        var input = Portrait();
+        var expected = Path.Combine(_dir, "expected.pdf");
+        PdfImageWriter.WriteAtSize(input, 202, 252, expected);
+
+        var result = await Run(input, Order(200, 250, 1));
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.False(result.Changed);
+        Assert.Equal(WithoutDate(expected), WithoutDate(Output));
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+        Assert.Equal(["a.pdf"], OutNames());
+    }
+
+    private static string WithoutDate(string pdf) => System.Text.RegularExpressions.Regex.Replace(
+        System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(pdf)), @"/CreationDate \([^)]*\)", "/CreationDate ()");
 
     private Task<FileResult> Process(string input, ProcessingOptions options) =>
         FileProcessor.ProcessAsync(input, OutDir, options, NamePolicy.Overwrite,

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Illux.ImageTool.Options;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Tokens;
 
@@ -25,7 +26,9 @@ namespace Illux.ImageTool.Pdf.Input;
 /// <c>firstNumber</c> in page object order, the form before the page's stream. A page without content gets neither.</item>
 /// <item>The page dictionary gets <c>/MediaBox</c> and <c>/CropBox</c> (its own or inherited through <c>/Parent</c>;
 /// a CropBox that is nowhere is not invented) and its own <c>/BleedBox</c>, <c>/TrimBox</c>, <c>/ArtBox</c>,
-/// transformed and put in order. <c>/Rotate</c>, <c>/UserUnit</c>, <c>/Group</c> and every other entry stay as they
+/// transformed and put in order. With <see cref="PdfPageTransform.Box"/> (a wallpaper cut) instead: <c>/MediaBox</c>,
+/// <c>/CropBox</c>, <c>/TrimBox</c> and <c>/BleedBox</c> are all that box (at the written precision) and
+/// <c>/ArtBox</c> is removed. <c>/Rotate</c>, <c>/UserUnit</c>, <c>/Group</c> and every other entry stay as they
 /// are.</item>
 /// <item>Each annotation in <c>/Annots</c> gets its <c>/Rect</c> transformed and put in order: a direct one in place
 /// (in the page, or in the <c>/Annots</c> array object, which is then written again), an indirect one as an object
@@ -37,6 +40,7 @@ internal static class PdfPageScaler
     private const int MaxParents = 64;
     private const int MaxIndirections = 32;
     private static readonly string[] OwnBoxes = ["BleedBox", "TrimBox", "ArtBox"];
+    private static readonly string[] CutBoxes = ["MediaBox", "CropBox", "TrimBox", "BleedBox"];
 
     private const string FormName = "IlluxPage";
 
@@ -48,7 +52,8 @@ internal static class PdfPageScaler
 
     /// <summary>
     /// The transform as it will be written, or <see cref="ArgumentException"/> when it is not a finite transform with
-    /// both factors above 0 at the written precision (a page is scaled, never mirrored, turned or collapsed).
+    /// both factors above 0 at the written precision (a page is scaled, never mirrored, turned or collapsed), or its box
+    /// is not finite with x0 &lt; x1 and y0 &lt; y1 at the written precision.
     /// </summary>
     public static PdfPageTransform Rounded(PdfObjectId page, PdfPageTransform? transform)
     {
@@ -56,9 +61,15 @@ internal static class PdfPageScaler
         if (transform is null) throw new ArgumentException($"{name} is missing.", "pages");
         if (!double.IsFinite(transform.Sx) || !double.IsFinite(transform.Sy) || !double.IsFinite(transform.Tx) || !double.IsFinite(transform.Ty))
             throw new ArgumentException($"{name} is not finite.", "pages");
-        var rounded = new PdfPageTransform(Round(transform.Sx), Round(transform.Sy), Round(transform.Tx), Round(transform.Ty));
+        var box = transform.Box;
+        if (box is not null && !(double.IsFinite(box.X0) && double.IsFinite(box.Y0) && double.IsFinite(box.X1) && double.IsFinite(box.Y1)))
+            throw new ArgumentException($"{name} has a box that is not finite.", "pages");
+        var rounded = new PdfPageTransform(Round(transform.Sx), Round(transform.Sy), Round(transform.Tx), Round(transform.Ty),
+            box is null ? null : new PageBox(Round(box.X0), Round(box.Y0), Round(box.X1), Round(box.Y1)));
         if (!(rounded.Sx > 0) || !(rounded.Sy > 0))
             throw new ArgumentException($"{name} does not scale by factors above 0.", "pages");
+        if (rounded.Box is { } r && !(r.X1 > r.X0 && r.Y1 > r.Y0))
+            throw new ArgumentException($"{name} has a box without a width and height above 0.", "pages");
         return rounded;
     }
 
@@ -94,10 +105,7 @@ internal static class PdfPageScaler
             var page = (DictionaryToken)resolve(reference)!;
             var where = $"page object {reference.ObjectNumber} {reference.Generation} R";
             var mediaBox = InheritedValue(page, "MediaBox", resolve) ?? throw new InvalidDataException($"{where} has no /MediaBox");
-            var result = page.With("MediaBox", Box(mediaBox, "MediaBox", where, transform, resolve));
-            if (InheritedValue(page, "CropBox", resolve) is { } crop) result = result.With("CropBox", Box(crop, "CropBox", where, transform, resolve));
-            foreach (var key in OwnBoxes)
-                if (page.Data.TryGetValue(key, out var box)) result = result.With(key, Box(box, key, where, transform, resolve));
+            var result = transform.Box is { } cut ? WithCutBoxes(page, cut) : WithTransformedBoxes(page, mediaBox, where, transform, resolve);
 
             var contents = Contents(page.Data.GetValueOrDefault("Contents"), where, resolve);
             if (contents.Count > 0)
@@ -146,6 +154,28 @@ internal static class PdfPageScaler
             Rewrite(reference, result, transform, page: true);
         }
         return new Result(objects, streams);
+    }
+
+    /// <summary>The page with its MediaBox and CropBox (own or inherited) and its own other boxes transformed.</summary>
+    private static DictionaryToken WithTransformedBoxes(DictionaryToken page, IToken mediaBox, string where, PdfPageTransform transform,
+        Func<IndirectReference, IToken?> resolve)
+    {
+        var result = page.With("MediaBox", Box(mediaBox, "MediaBox", where, transform, resolve));
+        if (InheritedValue(page, "CropBox", resolve) is { } crop) result = result.With("CropBox", Box(crop, "CropBox", where, transform, resolve));
+        foreach (var key in OwnBoxes)
+            if (page.Data.TryGetValue(key, out var box)) result = result.With(key, Box(box, key, where, transform, resolve));
+        return result;
+    }
+
+    /// <summary>The page with MediaBox, CropBox, TrimBox and BleedBox all <paramref name="box"/> (already rounded) and no ArtBox.</summary>
+    private static DictionaryToken WithCutBoxes(DictionaryToken page, PageBox box)
+    {
+        var result = page;
+        foreach (var key in CutBoxes)
+            result = result.With(key, new ArrayToken([new NumericToken(box.X0), new NumericToken(box.Y0), new NumericToken(box.X1), new NumericToken(box.Y1)]));
+        return result.Data.ContainsKey("ArtBox")
+            ? new DictionaryToken(result.Data.Where(e => e.Key != "ArtBox").ToDictionary(e => NameToken.Create(e.Key), e => e.Value))
+            : result;
     }
 
     /// <summary>

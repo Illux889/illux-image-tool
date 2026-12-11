@@ -60,7 +60,7 @@ shift
 
 rem --- collect the Script Parameters (%3, %4, ... ) one by one; a batch file can only name %1-%9 directly ---
 rem cmd splits an unquoted name=value at the "=" (output=pdf arrives as "output" and "pdf"), so these are joined again:
-rem output, quality, filter and missingppi take the next token; resample/upsample only when the next token is all digits
+rem output, quality, filter, missingppi, the sizes (width, height, fullwidth, ...), enlarge and unit take the next token; resample/upsample only when the next token is all digits
 rem (the tool then explains that ppi is set in Settings, instead of reporting an unknown parameter).
 set "REST="
 :collect
@@ -72,6 +72,11 @@ if /i "%~1"=="missingppi" goto join_value
 if /i "%~1"=="width" goto join_value
 if /i "%~1"=="height" goto join_value
 if /i "%~1"=="enlarge" goto join_value
+if /i "%~1"=="fullwidth" goto join_value
+if /i "%~1"=="fullheight" goto join_value
+if /i "%~1"=="cutleft" goto join_value
+if /i "%~1"=="cuttop" goto join_value
+if /i "%~1"=="unit" goto join_value
 if /i "%~1"=="resample" goto join_number
 if /i "%~1"=="upsample" goto join_number
 :plain

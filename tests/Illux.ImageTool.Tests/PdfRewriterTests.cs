@@ -905,6 +905,56 @@ public sealed class PdfRewriterTests : IDisposable
     }
 
     [Fact]
+    public void Scale_WithBox_AllBoxesAreTheBox_NoArtBox()
+    {
+        // A wallpaper cut: the page gets one box for all four, given (rounded to six decimals), not transformed.
+        var pdf = TestPdfs.Bodies(_dir, "boxes.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+            "<< /Type /Page /Parent 2 0 R /CropBox [1 2 399 298] /BleedBox [3 4 397 296] /TrimBox [10 10 390 290] " +
+            "/ArtBox [20 20 380 280] /Resources << >> /Contents 4 0 R " +
+            "/Annots [<< /Type /Annot /Subtype /Square /Rect [300 200 250 180] >>] >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 100 100 100 50 re f"));
+        var box = new PageBox(0, 0, 232.44094488188978, 119.05511811023622);
+
+        PdfRewriter.Write(pdf, Out(), None, new Dictionary<PdfObjectId, PdfPageTransform> { [new(3, 0)] = Uneven with { Box = box } });
+
+        AssertValidStructure(Out());
+        var page = PageDictionary(Out(), new(3, 0));
+        foreach (var key in new[] { "MediaBox", "CropBox", "TrimBox", "BleedBox" })
+            Assert.Equal(new double[] { 0, 0, 232.440945, 119.055118 }, Rectangle(page, key));
+        Assert.False(page.Data.ContainsKey("ArtBox"), "the ArtBox is removed");
+        // The drawing and the annotations as for any scaled page.
+        var objects = Objects(Out());
+        Assert.Equal("q 1.25 0 0 0.8 10 -5 cm /IlluxPage Do Q", Data(objects[Assert.IsType<IndirectReferenceToken>(page.Data["Contents"]).Data]));
+        AssertDrawsForm(page, "IlluxPage", new(5, 0));
+        var form = Assert.IsType<StreamToken>(objects[new(5, 0)]);
+        AssertForm(form, [0, 0, 400, 300]);
+        Assert.Equal("0 0 1 rg 100 100 100 50 re f", Data(form));
+        var annots = Assert.IsType<ArrayToken>(page.Data["Annots"]);
+        Assert.Equal(new double[] { 322.5, 139, 385, 155 }, Rectangle(Assert.IsType<DictionaryToken>(annots.Data[0]), "Rect"));
+        Assert.Equal(3, AssertRawSame(pdf, Out(), except: [3])); // the page tree keeps its own MediaBox
+        Assert.Equal(new PageBox(0, 0, 232.440945, 119.055118), Assert.Single(PdfPages.Read(Out())).Geometry.Measured);
+        using var document = PdfDocument.Open(Out());
+        Assert.Equal(new PdfRectangle(0, 0, 232.440945, 119.055118), document.GetPage(1).MediaBox.Bounds);
+    }
+
+    [Fact]
+    public void Scale_WithBadBox_Throws_LeavesNoFile()
+    {
+        var pdf = TestPdfs.OnePage(_dir, "one.pdf", Jpeg(), 10, 7.5);
+        var page = Assert.Single(PdfPages.Read(pdf)).Object;
+
+        foreach (var bad in new[] { new PageBox(0, 0, 0, 100), new PageBox(0, 0, 100, 0.0000004), new PageBox(0, 0, double.NaN, 100),
+                     new PageBox(0, 0, 100, double.PositiveInfinity), new PageBox(10, 0, 5, 100) })
+        {
+            Assert.Throws<ArgumentException>(() => PdfRewriter.Write(pdf, Out(), None,
+                new Dictionary<PdfObjectId, PdfPageTransform> { [page] = Uneven with { Box = bad } }));
+            Assert.Empty(Directory.GetFiles(OutDir));
+        }
+    }
+
+    [Fact]
     public void Write_PatternFill_DrawnFromInsideTheForm()
     {
         // A gradient as a page-level pattern fill (as Skia, Cairo, Word or Canva write them). A pattern used in a page's
