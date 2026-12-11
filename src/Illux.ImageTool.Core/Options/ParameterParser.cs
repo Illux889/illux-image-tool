@@ -55,10 +55,7 @@ public static class ParameterParser
                 case "quality":
                     options = options with { JpegQuality = ParseInt(raw, value, 1, 100) };
                     break;
-                case "width" or "height" or "fullwidth" or "fullheight":
-                    sizes[name] = (raw, value);
-                    break;
-                case "cutleft" or "cuttop":
+                case "width" or "height" or "fullwidth" or "fullheight" or "cutleft" or "cuttop":
                     sizes[name] = (raw, value);
                     break;
                 case "unit":
@@ -77,7 +74,7 @@ public static class ParameterParser
 
         var factor = centimetres ? 10 : 1;
         double? Mm(string key) => sizes.TryGetValue(key, out var size)
-            ? ParseSize(size.Raw, size.Value, centimetres, allowZero: key is "cutleft" or "cuttop") * factor
+            ? ParseMillimetres(size.Raw, size.Value, centimetres ? MaxPageMm / 10 : MaxPageMm, allowZero: key is "cutleft" or "cuttop", unit: centimetres ? "centimetres" : "millimetres") * factor
             : null;
         var width = Mm("width");
         var height = Mm("height");
@@ -116,22 +113,6 @@ public static class ParameterParser
     private const double MaxPageMm = 15000;
     private const double MaxEnlargeMm = 10;
 
-    // A size in the ticket's unit with decimal point or comma; above 0 (or 0 itself with allowZero) and within the page limit.
-    // Returned as typed (not yet in millimetres). For mm the message is the one of 0.4.0.
-    private static double ParseSize(string raw, string? value, bool centimetres, bool allowZero)
-    {
-        var max = centimetres ? MaxPageMm / 10 : MaxPageMm;
-        var text = value?.Replace(',', '.');
-        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
-            || !((n > 0 || (allowZero && n == 0)) && n <= max))
-        {
-            var lowest = allowZero ? "from 0" : "above 0";
-            var unit = centimetres ? "centimetres" : "millimetres";
-            throw new ParameterException($"Invalid value in '{raw}': expected a number of {unit} {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
-        }
-        return n;
-    }
-
     // True for cm.
     private static bool ParseUnit(string raw, string? value) => value?.ToLowerInvariant() switch
     {
@@ -140,17 +121,18 @@ public static class ParameterParser
         _ => throw new ParameterException($"Invalid value in '{raw}': expected one of mm, cm."),
     };
 
-    // Millimetres with decimal point or comma; more than 0 (or 0 itself with allowZero) and at most max.
-    private static double ParseMillimetres(string raw, string? value, double max, bool allowZero = false)
+    // A size with decimal point or comma, in the given unit (the ticket's unit, as typed, not converted);
+    // more than 0 (or 0 itself with allowZero) and at most max.
+    private static double ParseMillimetres(string raw, string? value, double max, bool allowZero = false, string unit = "millimetres")
     {
         var text = value?.Replace(',', '.');
-        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var mm)
-            || !((mm > 0 || (allowZero && mm == 0)) && mm <= max))
+        if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
+            || !((n > 0 || (allowZero && n == 0)) && n <= max))
         {
             var lowest = allowZero ? "from 0" : "above 0";
-            throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
+            throw new ParameterException($"Invalid value in '{raw}': expected a number of {unit} {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
         }
-        return mm;
+        return n;
     }
 
     // The documented value is "72"; the enum member is Assume72.
