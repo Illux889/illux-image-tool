@@ -328,6 +328,37 @@ public sealed class ImageToPagePdfTests : IDisposable
         Assert.Equal(["a.pdf"], OutNames());
     }
 
+    [Theory]
+    [InlineData("png")]
+    [InlineData("tif")]
+    public async Task RunAsync_Cut_Lossless_ProfileBytesUnchanged(string kind)
+    {
+        // 1100 × 550 px at 254 ppi: 110 × 55 mm before cutting. A PNG with an iCCP chunk (sRGB), a CMYK TIFF with its profile.
+        var (input, profile) = kind == "png"
+            ? (TestImages.Write(Src, "a.png", 1100, 550, ColorSpace.sRGB, 8, 254), TestImages.SrgbIcc)
+            : (TestImages.Write(Src, "a.tif", 1100, 550, ColorSpace.CMYK, 8, 254, icc: TestImages.CmykIcc), TestImages.CmykIcc);
+        if (kind == "png")
+        {
+            using var image = new MagickImage(input);
+            image.SetProfile(new ColorProfile(TestImages.SrgbIcc));
+            image.Settings.SetDefine(MagickFormat.Png, "preserve-iCCP", true); // otherwise sRGB becomes an sRGB chunk
+            image.Write(input);
+        }
+
+        var result = await Run(input, CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.False(Resampled(result));
+        Assert.Equal("82 × 42 mm", result.FinalSize);
+        Assert.Equal("82 × 42 mm", PageSize(Output));
+        Assert.Equal(profile, IccStream(Output));
+        AssertCutPlacement(Output);
+        Assert.Empty(Directory.GetFileSystemEntries(Work));
+        Assert.Equal(["a.pdf"], OutNames());
+    }
+
     [Fact]
     public async Task RunAsync_Cut_JudgedAtFullSize()
     {
