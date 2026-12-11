@@ -232,4 +232,60 @@ public class ParameterParserTests
         Assert.Equal(Status.Warning, Status.Ok.Worst(Status.Warning));
         Assert.Equal(Status.Error, Status.Error.Worst(Status.Warning));
     }
+
+    [Fact]
+    public void Parse_Wallpaper_Cm_AllInMillimetres()
+    {
+        var o = ParameterParser.Parse(["width=300", "height=155,4", "fullwidth=330", "fullheight=171.05",
+            "cutleft=17,35", "cuttop=8.3", "unit=CM", "enlarge=1"]);
+        Assert.Equal(new PageSize(3000, 1554, 1, new WallpaperCut(3300, 1710.5, 173.5, 83)), o.Page, new PageSizeComparer(1e-9));
+        Assert.True(o.WriteResult);
+    }
+
+    [Fact]
+    public void Parse_UnitCm_PlainOrder_EnlargeStaysMillimetres()
+    {
+        var o = ParameterParser.Parse(["width=20", "height=25", "enlarge=1", "unit=cm"]);
+        Assert.Equal(new PageSize(200, 250, 1), o.Page);
+    }
+
+    [Fact]
+    public void Parse_CutZero_Allowed() =>
+        Assert.Equal(0, ParameterParser.Parse(["width=100", "height=50", "fullwidth=100", "fullheight=50", "cutleft=0", "cuttop=0"]).Page!.Cut!.CutLeftMm);
+
+    [Theory]
+    [InlineData("fullwidth=330")]                                   // one to three of the four
+    [InlineData("fullwidth=330", "fullheight=171", "cutleft=1")]
+    public void Parse_CutIncomplete_Error(params string[] cut) =>
+        Assert.Contains("fullwidth, fullheight, cutleft and cuttop", Assert.Throws<ParameterException>(
+            () => ParameterParser.Parse(["width=300", "height=155", .. cut])).Message);
+
+    [Fact]
+    public void Parse_CutWithoutWidth_Error() =>
+        Assert.Contains("need width and height", Assert.Throws<ParameterException>(
+            () => ParameterParser.Parse(["fullwidth=330", "fullheight=171", "cutleft=1", "cuttop=1"])).Message);
+
+    [Theory]
+    [InlineData("unit=m")] [InlineData("unit")] [InlineData("fullwidth=0")] [InlineData("cutleft=-1")]
+    [InlineData("cuttop=x")] [InlineData("fullwidth=1501")]  // 1501 cm with unit=cm is above 15,000 mm
+    public void Parse_CutBadValue_Error(string bad) =>
+        Assert.Throws<ParameterException>(() => ParameterParser.Parse(
+            ["width=10", "height=10", "fullwidth=20", "fullheight=20", "cutleft=1", "cuttop=1", "unit=cm", bad]));
+
+    private sealed class PageSizeComparer(double tolerance) : IEqualityComparer<PageSize?>
+    {
+        public bool Equals(PageSize? a, PageSize? b)
+        {
+            if (a is null || b is null) return a is null && b is null;
+            return Near(a.WidthMm, b.WidthMm) && Near(a.HeightMm, b.HeightMm) && Near(a.EnlargeMm, b.EnlargeMm)
+                && (a.Cut is null || b.Cut is null
+                    ? a.Cut is null && b.Cut is null
+                    : Near(a.Cut.FullWidthMm, b.Cut.FullWidthMm) && Near(a.Cut.FullHeightMm, b.Cut.FullHeightMm)
+                      && Near(a.Cut.CutLeftMm, b.Cut.CutLeftMm) && Near(a.Cut.CutTopMm, b.Cut.CutTopMm));
+        }
+
+        public int GetHashCode(PageSize? obj) => 0;
+
+        private bool Near(double x, double y) => Math.Abs(x - y) <= tolerance;
+    }
 }
