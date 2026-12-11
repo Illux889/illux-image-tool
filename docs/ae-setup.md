@@ -51,15 +51,15 @@ Write each parameter on its own line. They are not case sensitive.
 | `missingppi=error` | No resolution in the image: treat it as an error. |
 | `quality=95` | JPEG quality (1-100) when a JPEG has to be re-encoded. Default 95. |
 | `filter=bicubic` | Resampling method, up and down. Also `lanczos` and `mitchell`. Default `bicubic` (Photoshop's plain Bicubic). |
-| `width=200` | Ordered width in mm. Use a decimal point (`200.5`). Comes together with `height`; see "Production status" below. |
-| `height=250` | Ordered height in mm. |
+| `width=200` | Ordered width in mm (or cm with `unit=cm`). Use a decimal point (`200.5`). Comes together with `height`; see "Production status" below. |
+| `height=250` | Ordered height in mm (or cm with `unit=cm`). |
 | `enlarge=1` | Make the page this much bigger (in mm) on every side, at most 10. Needs `width` and `height`. `enlarge=0`, or no `enlarge` at all, means no enlargement. |
 | `fullwidth=330` | Wallpaper: width of the artwork before cutting. Comes together with `fullheight`, `cutleft` and `cuttop`; see "Wallpaper" below. |
 | `fullheight=171.05` | Wallpaper: height of the artwork before cutting. |
 | `cutleft=17.35` | Wallpaper: how much is cut off on the left. `0` is allowed. |
 | `cuttop=8.3` | Wallpaper: how much is cut off at the top. `0` is allowed. |
 | `unit=cm` | The unit of `width`, `height`, `fullwidth`, `fullheight`, `cutleft` and `cuttop`: `mm` (default) or `cm`. Not `enlarge`, which is always mm. |
-| `result` | Write a result file with the status for each input file. `width`, `height` and the wallpaper parameters switch it on too. |
+| `result` | Write a result file with the status for each input file. `width`, `height` and the wallpaper parameters (`fullwidth`, `fullheight`, `cutleft`, `cuttop`) switch it on too. |
 
 A PDF input ignores `output=`: it always gives one PDF.
 
@@ -108,11 +108,11 @@ An image inside a PDF has no ppi of its own. Its print size is the size it is dr
 
 ## Production status
 
-For tickets that must route a file without a person looking at it, the tool can tell AE what became of each file: `READY`, `FIXED` or `FAILED`. It writes that into a small **result file**. Nothing in this section applies, and nothing changes, unless the ticket has `width`, `height`, `enlarge`, `result` or one of the wallpaper parameters (`fullwidth`, `fullheight`, `cutleft`, `cuttop`, `unit`).
+For tickets that must route a file without a person looking at it, the tool can tell AE what became of each file: `READY`, `FIXED` or `FAILED`. It writes that into a small **result file**. Nothing in this section applies, and nothing changes, unless the ticket has `width`, `height`, `enlarge`, `result` or one of the wallpaper parameters (`fullwidth`, `fullheight`, `cutleft`, `cuttop`). `unit` only sets the unit of the sizes; on its own it does nothing.
 
 ### The size of the order
 
-Give the ordered size in mm with `width=` and `height=` (both, or neither). **Use a decimal point** (`200.5`): the batch file cannot pass a decimal comma, so for sizes like that use the PowerShell script. The tool then:
+Give the ordered size in mm (or cm with `unit=cm`) with `width=` and `height=` (both, or neither). **Use a decimal point** (`200.5`): the batch file cannot pass a decimal comma, so for sizes like that use the PowerShell script. The tool then:
 
 - measures every page (its TrimBox if it has one, else the CropBox, else the MediaBox) and compares it with the order;
 - leaves the page alone when both sides are within **0.5 mm** of the ordered size;
@@ -166,6 +166,7 @@ With 300 × 155.4 cm ordered, 330 × 171.05 cm before cutting, 17.35 cm cut from
   - the cut does not fit: `cutleft + width` is more than 0.5 mm over `fullwidth`, or `cuttop + height` over `fullheight`, for example `cut does not fit: cut left 173.5 mm + width 3000 mm is more than the width before cutting 3150 mm`;
   - everything else that fails for `width` and `height` (unreadable file, an `.ai` file, a colour profile that does not fit, ...).
 - Every page is cut the same way. If one page fails, the whole file fails.
+- A finished PDF wider or taller than about 5 metres (5080 mm) may not open in every PDF program, because PDF pages have a size limit. The tool still makes the file as ordered.
 - All sizes in the log and in the result file are in mm, also with `unit=cm`. The page boxes of the new PDF are all the final page; an ArtBox is removed. The rectangles of links and comments move with the page.
 
 ### The statuses
