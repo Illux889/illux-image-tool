@@ -246,6 +246,43 @@ public sealed class AeScriptTests : AppRootTestBase
         Assert.Equal("202 × 252 mm", root.Element("size")!.Value);
     }
 
+    /// <summary>1181 × 591 px at 300 ppi: 100.0 × 50.0 mm, the artwork of the wallpaper tests.</summary>
+    private string WallpaperJpeg()
+    {
+        Directory.CreateDirectory(In);
+        var a = Path.Combine(In, "a.jpg");
+        using var image = new MagickImage(MagickColors.SkyBlue, 1181, 591);
+        image.Density = new Density(300, 300, DensityUnit.PixelsPerInch);
+        image.Write(a, MagickFormat.Jpeg);
+        return a;
+    }
+
+    private void AssertWallpaper(string script, string[] parameters)
+    {
+        var a = WallpaperJpeg();
+
+        var (exit, output) = Run(Script(script), [a, Out, .. parameters]);
+
+        Assert.Equal(0, exit);
+        Assert.Contains("a.jpg: FIXED: ", output);
+        Assert.Contains("cut 10 mm left and 5 mm top to 80 × 40 mm", output);
+        var root = System.Xml.Linq.XDocument.Load(Path.Combine(Out, "a.result.xml")).Root!;
+        Assert.Equal("80 × 40 mm", root.Element("ordered")!.Value);
+        Assert.Equal("82 × 42 mm", root.Element("size")!.Value);
+    }
+
+    [WindowsFact]
+    public void Bat_PassesWallpaperParameters_Mm() =>
+        AssertWallpaper("IlluxImageTool.bat", ["width=80", "height=40", "fullwidth=110", "fullheight=55", "cutleft=10", "cuttop=5", "enlarge=1"]);
+
+    [WindowsFact]
+    public void Bat_PassesWallpaperParameters_Cm() =>
+        AssertWallpaper("IlluxImageTool.bat", ["width=8", "height=4", "fullwidth=11", "fullheight=5.5", "cutleft=1", "cuttop=0.5", "unit=cm", "enlarge=1"]);
+
+    [WindowsFact]
+    public void Ps1_PassesWallpaperParameters_Cm() =>
+        AssertWallpaper("IlluxImageTool.ps1", ["width=8", "height=4", "fullwidth=11", "fullheight=5,5", "cutleft=1,0", "cuttop=0,5", "unit=cm", "enlarge=1"]);
+
     [WindowsFact]
     public void Bat_ResampleWithoutPpi_DoesNotSwallowNextParam()
     {

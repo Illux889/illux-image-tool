@@ -54,7 +54,12 @@ Write each parameter on its own line. They are not case sensitive.
 | `width=200` | Ordered width in mm. Use a decimal point (`200.5`). Comes together with `height`; see "Production status" below. |
 | `height=250` | Ordered height in mm. |
 | `enlarge=1` | Make the page this much bigger (in mm) on every side, at most 10. Needs `width` and `height`. `enlarge=0`, or no `enlarge` at all, means no enlargement. |
-| `result` | Write a result file with the status for each input file. `width` and `height` switch it on too. |
+| `fullwidth=330` | Wallpaper: width of the artwork before cutting. Comes together with `fullheight`, `cutleft` and `cuttop`; see "Wallpaper" below. |
+| `fullheight=171.05` | Wallpaper: height of the artwork before cutting. |
+| `cutleft=17.35` | Wallpaper: how much is cut off on the left. `0` is allowed. |
+| `cuttop=8.3` | Wallpaper: how much is cut off at the top. `0` is allowed. |
+| `unit=cm` | The unit of `width`, `height`, `fullwidth`, `fullheight`, `cutleft` and `cuttop`: `mm` (default) or `cm`. Not `enlarge`, which is always mm. |
+| `result` | Write a result file with the status for each input file. `width`, `height` and the wallpaper parameters switch it on too. |
 
 A PDF input ignores `output=`: it always gives one PDF.
 
@@ -103,7 +108,7 @@ An image inside a PDF has no ppi of its own. Its print size is the size it is dr
 
 ## Production status
 
-For tickets that must route a file without a person looking at it, the tool can tell AE what became of each file: `READY`, `FIXED` or `FAILED`. It writes that into a small **result file**. Nothing in this section applies, and nothing changes, unless the ticket has `width`, `height`, `enlarge` or `result`.
+For tickets that must route a file without a person looking at it, the tool can tell AE what became of each file: `READY`, `FIXED` or `FAILED`. It writes that into a small **result file**. Nothing in this section applies, and nothing changes, unless the ticket has `width`, `height`, `enlarge`, `result` or one of the wallpaper parameters (`fullwidth`, `fullheight`, `cutleft`, `cuttop`, `unit`).
 
 ### The size of the order
 
@@ -124,12 +129,51 @@ The ppi of the images is judged at the ordered size, so the usual resolution rul
 
 `enlarge=1` makes the page 1 mm bigger on **every side**, by scaling everything on it, so nothing is cropped and nothing is added. Ordered 200 × 250 mm becomes a PDF of 202 × 252 mm, with the ordered area in the middle. The size is checked and fixed first, so a page with the wrong proportions still fails. The enlargement does not by itself make a file `FIXED`. Without `enlarge`, or with `enlarge=0`, the page is not enlarged, so one ticket can pass `enlarge=1` or `enlarge=0` from a workflow parameter. The rectangles of links and comments on the page move with it (shapes drawn inside them, such as a highlight or ink, may not).
 
+### Wallpaper
+
+For wallpaper, one step does what two AE tasks did before (scale, then set the page boxes). The customer chooses the size of the artwork before cutting and how much is cut off the left and the top. The tool then:
+
+1. makes a one-page PDF of an image file, if the original is an image (JPG, TIFF, ...);
+2. scales the **whole page** to the size before cutting (`fullwidth` × `fullheight`);
+3. cuts out the ordered area (`width` × `height`), starting `cutleft` from the left and `cuttop` from the top;
+4. makes it bigger on every side with `enlarge`, as above.
+
+The whole page (its MediaBox) counts as the artwork, like the Skaler task in AE. A bleed border around the motif is stretched with it. Plain `width` and `height` tickets still measure the TrimBox first.
+
+The four values `fullwidth`, `fullheight`, `cutleft` and `cuttop` come **together**, and they need `width` and `height` (the part that is kept). Anything missing is an Error, and no file is processed. Use a decimal point (`17.35`), as for `width`. Add `unit=cm` to give the sizes in cm, so the values from Monday go in without a `*10` sum. `enlarge` stays in mm.
+
+Example ticket for order 356244 (the values come straight from the workflow parameters, in cm):
+
+```
+width=[bredde]
+height=[højde]
+fullwidth=[width before cutting]
+fullheight=[height before cutting]
+cutleft=[cut from the left]
+cuttop=[cut from the top]
+unit=cm
+enlarge=1
+result
+```
+
+With 300 × 155.4 cm ordered, 330 × 171.05 cm before cutting, 17.35 cm cut from the left and 8.3 cm from the top, the PDF is 3002 × 1556 mm. Its left edge shows the artwork exactly 173.5 mm in from the artwork's left edge, and its top edge 83 mm down. The 1 mm extra on every side comes from scaling, like `enlarge=1` always does. You can add `8bit`, `resample` and `baseline` to the ticket as always.
+
+- **The cut is made with the page size.** What is cut away is no longer printed or shown, but it stays inside the file, so the file is as big as the original.
+- **Rounding:** `cutleft + width` may be up to **0.5 mm** more than `fullwidth` (and the same for `cuttop + height`), because the order values are rounded. The cut is then moved in by that amount. If it still sticks out, it is cut at the edge of the artwork and the enlargement fills the page, so there is no white strip.
+- **Always `FIXED`:** a wallpaper that goes through is always `FIXED`, because the tool always scales and cuts it. It is never `READY`.
+- **What fails (`FAILED`, the task ends with Error):**
+  - the proportions of the page differ from `fullwidth` × `fullheight` by more than 1 %;
+  - the cut does not fit: `cutleft + width` is more than 0.5 mm over `fullwidth`, or `cuttop + height` over `fullheight`, for example `cut does not fit: cut left 173.5 mm + width 3000 mm is more than the width before cutting 3150 mm`;
+  - everything else that fails for `width` and `height` (unreadable file, an `.ai` file, a colour profile that does not fit, ...).
+- Every page is cut the same way. If one page fails, the whole file fails.
+- All sizes in the log and in the result file are in mm, also with `unit=cm`. The page boxes of the new PDF are all the final page; an ArtBox is removed. The rectangles of links and comments move with the page.
+
 ### The statuses
 
 | Status | Meaning | Exit code of the file |
 |---|---|---|
 | `READY` | The tool changed nothing (apart from the enlargement that was asked for) and has no warning. A PDF without images is not a warning here: it is `READY` when it has the right size. | OK |
-| `FIXED` | The tool corrected something (a page scaled to the order, an image made 8 bit, resampled, made baseline or saved again), or there is a warning (for example no resolution stored in an image). | OK, or Warning when there is a warning |
+| `FIXED` | The tool corrected something (a page scaled to the order, a wallpaper scaled and cut (always), an image made 8 bit, resampled, made baseline or saved again), or there is a warning (for example no resolution stored in an image). | OK, or Warning when there is a warning |
 | `FAILED` | The file could not be handled: wrong proportions, unreadable, not supported, a colour profile that does not fit the image, a page that cannot be scaled safely. Only the result file is written, no PDF. | Error |
 
 The task still ends with the worst of its files, as before.
@@ -156,7 +200,7 @@ For each input file the tool writes `<input name without extension>.result.xml` 
 | `input` | The name of the input file. |
 | `output` | The name of the first output file: the PDF when `width` and `height` are given. Empty when the file failed. |
 | `details` | All messages of the file, separated by `; `, as in the task log. |
-| `ordered` | The ordered size. Empty when the ticket has no `width` and `height`. |
+| `ordered` | The ordered size (the kept part, before `enlarge`). Empty when the ticket has no `width` and `height`. |
 | `size` | The size of the PDF after the tool's work, or `several sizes` when its pages differ. Empty when it is not known (for example when the file failed). |
 
 With `result` on, the log line of each file also shows the status, for example `card.pdf: FIXED: …`.
