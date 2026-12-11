@@ -265,7 +265,9 @@ public sealed class AeScriptTests : AppRootTestBase
 
         Assert.Equal(0, exit);
         Assert.Contains("a.jpg: FIXED: ", output);
-        Assert.Contains("cut 10 mm left and 5 mm top to 80 × 40 mm", output);
+        // Without the "×": the console code page decides how it prints (437 on the build machines has none); the result
+        // file below is UTF-8 and checks the full size.
+        Assert.Contains("cut 10 mm left and 5 mm top to 80 ", output);
         var root = System.Xml.Linq.XDocument.Load(Path.Combine(Out, "a.result.xml")).Root!;
         Assert.Equal("80 × 40 mm", root.Element("ordered")!.Value);
         Assert.Equal("82 × 42 mm", root.Element("size")!.Value);
