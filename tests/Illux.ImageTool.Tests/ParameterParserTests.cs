@@ -278,6 +278,22 @@ public class ParameterParserTests
     public void Parse_BadSize_KeepsTheOldMillimetreWording(string bad, string message) =>
         Assert.Equal(message, Assert.Throws<ParameterException>(() => ParameterParser.Parse(["width=10", "height=10", bad])).Message);
 
+    // 0.4.0 checked a size where it stands in the list: the first error wins, a later good value does not hide a bad one.
+    [Theory]
+    [InlineData("width=abc", "width=200", "height=250")]
+    [InlineData("width=abc", "foo")]
+    [InlineData("width=abc", "quality=0")]
+    [InlineData("width=abc", "enlarge=20")]
+    public void Parse_BadSize_IsReportedAtItsPlace(params string[] ticket) =>
+        Assert.Equal("Invalid value in 'width=abc': expected a number of millimetres above 0 and at most 15000.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(ticket)).Message);
+
+    [Fact]
+    public void Parse_Cm_OverLimit_NamesCentimetres() =>
+        Assert.Equal("Invalid value in 'fullwidth=1500.5': expected a number of centimetres above 0 and at most 1500.",
+            Assert.Throws<ParameterException>(() => ParameterParser.Parse(
+                ["width=10", "height=10", "fullwidth=1500.5", "fullheight=20", "cutleft=1", "cuttop=1", "unit=cm"])).Message);
+
     [Fact]
     public void Parse_BadCutOffset_KeepsTheOldWording() =>
         Assert.Equal("Invalid value in 'cutleft=-1': expected a number of millimetres from 0 and at most 15000.",

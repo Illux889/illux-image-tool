@@ -17,8 +17,9 @@ public static class ParameterParser
         var options = ProcessingOptions.Default;
         var operations = Operations.None;
         double? enlarge = null;
-        // The size values are kept as typed (in the ticket's unit) until the whole list is read, so the place of unit does not matter.
-        var sizes = new Dictionary<string, (string Raw, string? Value)>();
+        // Each size is checked where it appears (as in 0.4.0, up to 15000) and kept as typed, in the ticket's unit; with
+        // unit=cm it is checked against 1500 and multiplied after the loop, so the place of unit does not matter.
+        var sizes = new Dictionary<string, (string Raw, double Number)>();
         var centimetres = false;
 
         foreach (var raw in parameters)
@@ -56,7 +57,7 @@ public static class ParameterParser
                     options = options with { JpegQuality = ParseInt(raw, value, 1, 100) };
                     break;
                 case "width" or "height" or "fullwidth" or "fullheight" or "cutleft" or "cuttop":
-                    sizes[name] = (raw, value);
+                    sizes[name] = (raw, ParseMillimetres(raw, value, MaxPageMm, allowZero: name is "cutleft" or "cuttop"));
                     break;
                 case "unit":
                     centimetres = ParseUnit(raw, value);
@@ -72,10 +73,16 @@ public static class ParameterParser
             }
         }
 
-        var factor = centimetres ? 10 : 1;
-        double? Mm(string key) => sizes.TryGetValue(key, out var size)
-            ? ParseMillimetres(size.Raw, size.Value, centimetres ? MaxPageMm / 10 : MaxPageMm, allowZero: key is "cutleft" or "cuttop", unit: centimetres ? "centimetres" : "millimetres") * factor
-            : null;
+        double? Mm(string key)
+        {
+            if (!sizes.TryGetValue(key, out var size)) return null;
+            if (!centimetres) return size.Number;
+            if (size.Number > MaxPageMm / 10)
+            {
+                throw new ParameterException($"Invalid value in '{size.Raw}': expected a number of centimetres {(key is "cutleft" or "cuttop" ? "from 0" : "above 0")} and at most {(MaxPageMm / 10).ToString(CultureInfo.InvariantCulture)}.");
+            }
+            return size.Number * 10;
+        }
         var width = Mm("width");
         var height = Mm("height");
         var fullWidth = Mm("fullwidth");
@@ -121,16 +128,16 @@ public static class ParameterParser
         _ => throw new ParameterException($"Invalid value in '{raw}': expected one of mm, cm."),
     };
 
-    // A size with decimal point or comma, in the given unit (the ticket's unit, as typed, not converted);
-    // more than 0 (or 0 itself with allowZero) and at most max.
-    private static double ParseMillimetres(string raw, string? value, double max, bool allowZero = false, string unit = "millimetres")
+    // A size with decimal point or comma, as typed (in the ticket's unit, not converted; the message says millimetres as in
+    // 0.4.0); more than 0 (or 0 itself with allowZero) and at most max.
+    private static double ParseMillimetres(string raw, string? value, double max, bool allowZero = false)
     {
         var text = value?.Replace(',', '.');
         if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
             || !((n > 0 || (allowZero && n == 0)) && n <= max))
         {
             var lowest = allowZero ? "from 0" : "above 0";
-            throw new ParameterException($"Invalid value in '{raw}': expected a number of {unit} {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
+            throw new ParameterException($"Invalid value in '{raw}': expected a number of millimetres {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
         }
         return n;
     }
