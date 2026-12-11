@@ -1192,6 +1192,203 @@ public sealed class PdfPipelineTests : IDisposable
         Assert.Null(result.FinalSize);
     }
 
+    // ---- wallpaper cut (wallpaper-cut design 6.3) ----
+
+    /// <summary>The brief's order: 80 × 40 mm with 1 mm enlargement, cut 10 mm left and 5 mm top from 110 × 55 mm.</summary>
+    private static ProcessingOptions CutOrder(double fullWidthMm = 110, double fullHeightMm = 55, double cutLeftMm = 10, double cutTopMm = 5) =>
+        ProcessingOptions.Default with
+        {
+            Page = new PageSize(80, 40, 1, new WallpaperCut(fullWidthMm, fullHeightMm, cutLeftMm, cutTopMm)),
+            WriteResult = true,
+        };
+
+    private static string Pt(double mm) => (mm * 72 / 25.4).ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// One page with a MediaBox of <paramref name="widthMm"/> × <paramref name="heightMm"/> (page space, before any
+    /// <c>/Rotate</c>) and an <c>H</c> whose baseline starts at (<paramref name="xMm"/>, <paramref name="yMm"/>) in page space.
+    /// </summary>
+    private string LetterPage(string name, double widthMm, double heightMm, double xMm, double yMm, string pageEntries = "") =>
+        TestPdfs.Bodies(In, name,
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {Pt(widthMm)} {Pt(heightMm)}]{pageEntries} " +
+            "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            TestPdfs.StreamBody("", $"BT /F1 12 Tf {Pt(xMm)} {Pt(yMm)} Td (H) Tj ET"));
+
+    /// <summary>
+    /// Where the <c>H</c>'s baseline starts on page 1 as displayed, in mm from the displayed top-left corner. PdfPig gives
+    /// positions on the displayed page (turned by <c>/Rotate</c>) from its bottom-left corner.
+    /// </summary>
+    private static (double X, double Y) LetterMm(string pdf)
+    {
+        using var document = PdfDocument.Open(pdf);
+        var page = document.GetPage(1);
+        var start = Assert.Single(page.Letters, l => l.Value == "H").StartBaseLine;
+        return (start.X * 25.4 / 72, (page.Height - start.Y) * 25.4 / 72);
+    }
+
+    private static void AssertLetter(string pdf, double xMm, double yMm)
+    {
+        var (x, y) = LetterMm(pdf);
+        Assert.Equal(xMm, x, 0.001);
+        Assert.Equal(yMm, y, 0.001);
+    }
+
+    private static double[] BoxMm(DictionaryToken page, string key) =>
+        Assert.IsType<ArrayToken>(page.Data[key]).Data.Select(t => Assert.IsType<NumericToken>(t).Double * 25.4 / 72).ToArray();
+
+    private static DictionaryToken PageDictionary(string pdf)
+    {
+        using var document = PdfDocument.Open(pdf);
+        var page = Assert.Single(PdfPages.Read(pdf)).Object;
+        return Assert.IsType<DictionaryToken>(document.Structure.GetObject(new IndirectReference(page.Number, page.Generation)).Data);
+    }
+
+    // The H starts 40 mm from the displayed left and 20 mm from the displayed top of the 100 × 50 mm artwork. Stretched by
+    // 1.1 to 110 × 55 mm that is (44, 22); 10 mm left and 5 mm top are cut away: (34, 17) in the 80 × 40 mm kept area;
+    // enlarged by 82/80 and 42/40 to the 82 × 42 mm page: (34.85, 17.85) from its top-left.
+    private const string CutChange = "page 1: 100.0 × 50.0 mm → 110 × 55 mm, cut 10 mm left and 5 mm top to 80 × 40 mm";
+
+    [Fact]
+    public async Task Run_Cut_PdfPage()
+    {
+        var pdf = LetterPage("cut.pdf", 100, 50, 40, 30);
+        AssertLetter(pdf, 40, 20);
+
+        var result = await Run(pdf, Output(), CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.StartsWith(CutChange, result.Messages[0], StringComparison.Ordinal);
+        Assert.Equal([CutChange, "no images found"], result.Messages);
+        Assert.Equal("82 × 42 mm", result.FinalSize);
+        Assert.Equal(["82 × 42 mm"], PageSizes(Output()));
+        AssertLetter(Output(), 34.85, 17.85);
+        var page = PageDictionary(Output());
+        foreach (var key in new[] { "MediaBox", "CropBox", "TrimBox", "BleedBox" })
+        {
+            var box = BoxMm(page, key);
+            Assert.Equal([0, 0, 82, 42], box.Select(v => Math.Round(v, 4)));
+        }
+        Assert.False(page.Data.ContainsKey("ArtBox"));
+    }
+
+    [Fact]
+    public async Task Run_Cut_UsesMediaBox_NotTrimBox()
+    {
+        // TrimBox 80 × 30 mm would be measured by a plain page size ticket (and fail the proportions here).
+        var pdf = LetterPage("trim.pdf", 100, 50, 40, 30, $" /TrimBox [{Pt(10)} {Pt(10)} {Pt(90)} {Pt(40)}]");
+
+        var result = await Run(pdf, Output(), CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.Equal(["82 × 42 mm"], PageSizes(Output()));
+        AssertLetter(Output(), 34.85, 17.85);
+    }
+
+    [Fact]
+    public async Task Run_Cut_Rotate90()
+    {
+        // MediaBox 50 × 100 mm turned by /Rotate 90 (clockwise): displayed 100 × 50 mm, its top-left corner is the page's
+        // (0, 0), displayed right is page +y and displayed down is page +x. The H at displayed (40, 20) is at page (20, 40).
+        var pdf = LetterPage("rot.pdf", 50, 100, 20, 40, " /Rotate 90");
+        AssertLetter(pdf, 40, 20);
+
+        var result = await Run(pdf, Output(), CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.Equal(CutChange, result.Messages[0]);
+        Assert.Equal(["82 × 42 mm"], PageSizes(Output()));
+        var page = Assert.Single(PdfPages.Read(Output()));
+        Assert.Equal(90, page.Geometry.Rotate);
+        Assert.Equal(new[] { 0.0, 0, 42, 82 }, BoxMm(PageDictionary(Output()), "MediaBox").Select(v => Math.Round(v, 4)));
+        AssertLetter(Output(), 34.85, 17.85);
+    }
+
+    [Fact]
+    public async Task Run_Cut_ImagesJudgedAtFullSize()
+    {
+        // Drawn over the whole 100 × 50 mm page; stretched by 1.1 to 110 × 55 mm before the cut, then by 1.025 × 1.05.
+        // 1083 × 542 px is 250.07 × 250.3 ppi at 110 × 55 mm, just inside the Small rule (250–350): not resampled. At
+        // the final size (112.75 × 57.75 mm) it would be 244.0 × 238.4 ppi and resampled.
+        var inside = TestPdfs.OnePage(In, "inside.pdf", Jpeg("inside.jpg", 1083, 542), 10, 5);
+        var id = PdfImageScanner.Scan(inside).Images.Single().Image;
+
+        var result = await Run(inside, Output("inside.pdf"), CutOrder());
+
+        Assert.Equal(Status.Ok, result.Status);
+        Assert.True(result.Changed);
+        Assert.DoesNotContain(result.Messages, m => m.Contains("ppi (rule", StringComparison.Ordinal));
+        Assert.Equal(1083 / (110 / 25.4), result.FinalResolution.X, 0.01);
+        Assert.Equal((1083, 542), Size(Output("inside.pdf"), id));
+        var image = Assert.Single(PdfImageScanner.Scan(Output("inside.pdf")).Images);
+        Assert.Equal(11.275, image.WidthCm, 0.001);
+        Assert.Equal(5.775, image.HeightCm, 0.001);
+
+        // 1000 × 500 px is 254 ppi on the 100 × 50 mm page, but 230.9 ppi at 110 × 55 mm: resampled to 300 ppi there.
+        var below = TestPdfs.OnePage(In, "below.pdf", Jpeg("below.jpg", 1000, 500), 10, 5);
+        var belowId = PdfImageScanner.Scan(below).Images.Single().Image;
+
+        var resampled = await Run(below, Output("below.pdf"), CutOrder());
+
+        Assert.Equal(Status.Ok, resampled.Status);
+        Assert.Contains(resampled.Messages, m => m.StartsWith("page 1, image 1: ", StringComparison.Ordinal) && m.Contains("→300 ppi (rule \"Small\""));
+        Assert.Equal((1299, 650), Size(Output("below.pdf"), belowId));
+    }
+
+    [Fact]
+    public async Task Run_Cut_WrongProportions_Fails()
+    {
+        var pdf = LetterPage("prop.pdf", 100, 50, 40, 30);
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), CutOrder(fullHeightMm: 60)));
+
+        Assert.Equal("page 1 is 100.0 × 50.0 mm, before cutting 110 × 60 mm: proportions differ, not scaled", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_Cut_DoesNotFit_Fails()
+    {
+        var pdf = LetterPage("fit.pdf", 100, 50, 40, 30);
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), CutOrder(cutLeftMm: 31)));
+
+        Assert.Equal("page 1: cut does not fit: cut left 31 mm + width 80 mm is more than the width before cutting 110 mm", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_Cut_UnbalancedRestore_Fails()
+    {
+        // A cut page is always rewritten, so the safety check for an extra Q applies to it, even at the size before cutting.
+        var pdf = TestPdfs.WithExtraRestore(In, "extra.pdf", Jpeg("e.jpg"), 11, 5.5);
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), CutOrder()));
+
+        Assert.Equal("page 1: its drawing cannot be scaled safely", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
+    [Fact]
+    public async Task Run_Cut_NoUsableMediaBox_CouldNotBeRead()
+    {
+        // Measured by its CropBox, the page is fine for a plain page size; a cut measures the MediaBox, which it lacks.
+        var pdf = TestPdfs.Bodies(In, "nomedia.pdf",
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            $"<< /Type /Page /Parent 2 0 R /CropBox [0 0 {Pt(100)} {Pt(50)}] /Resources << >> /Contents 4 0 R >>",
+            TestPdfs.StreamBody("", "0 0 1 rg 10 10 20 20 re f"));
+
+        var ex = await Assert.ThrowsAsync<UnsupportedImageException>(() => Run(pdf, Output(), CutOrder()));
+
+        Assert.Equal("the PDF could not be read (page 1 has no usable size)", ex.Message);
+        Assert.Empty(OutNames());
+    }
+
     // ---- helpers ----
 
     private static (string Entries, byte[] Data) JpegEntries(string jpeg, string extra = "")

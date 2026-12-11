@@ -53,6 +53,26 @@ public sealed class PdfPagesTests : IDisposable
     }
 
     [Fact]
+    public void Read_Media_IsTheInheritedMediaBox_InOrder_WhateverIsMeasured()
+    {
+        var page = Assert.Single(PdfPages.Read(Page("media.pdf", "/TrimBox [10 10 290 390] /CropBox [5 5 295 395]", "/MediaBox [300 400 0 0]")));
+
+        Assert.Equal(new PageBox(0, 0, 300, 400), page.Media);
+        Assert.Equal(new PageBox(10, 10, 290, 390), page.Geometry.Measured);
+    }
+
+    [Theory]
+    [InlineData("/CropBox [0 0 100 100]")]
+    [InlineData("/MediaBox [0 0 0 100] /CropBox [0 0 100 100]")]
+    public void Read_NoUsableMediaBox_MediaNull_PageStillRead(string entries)
+    {
+        var page = Assert.Single(PdfPages.Read(Page("nomedia.pdf", entries)));
+
+        Assert.Null(page.Media);
+        Assert.Equal(new PageBox(0, 0, 100, 100), page.Geometry.Measured);
+    }
+
+    [Fact]
     public void Read_CropBoxUsedWithoutTrimBox()
     {
         var page = Assert.Single(PdfPages.Read(Page("crop.pdf", "/MediaBox [0 0 600 800] /CropBox [5 6 500 700]")));
