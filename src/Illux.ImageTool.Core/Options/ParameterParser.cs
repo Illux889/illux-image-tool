@@ -18,7 +18,7 @@ public static class ParameterParser
         var operations = Operations.None;
         double? enlarge = null;
         // The size values are kept as typed (in the ticket's unit) until the whole list is read, so the place of unit does not matter.
-        var sizes = new Dictionary<string, (string Raw, double Value)>();
+        var sizes = new Dictionary<string, (string Raw, string? Value)>();
         var centimetres = false;
 
         foreach (var raw in parameters)
@@ -56,10 +56,10 @@ public static class ParameterParser
                     options = options with { JpegQuality = ParseInt(raw, value, 1, 100) };
                     break;
                 case "width" or "height" or "fullwidth" or "fullheight":
-                    sizes[name] = (raw, ParseNumber(raw, value, allowZero: false));
+                    sizes[name] = (raw, value);
                     break;
                 case "cutleft" or "cuttop":
-                    sizes[name] = (raw, ParseNumber(raw, value, allowZero: true));
+                    sizes[name] = (raw, value);
                     break;
                 case "unit":
                     centimetres = ParseUnit(raw, value);
@@ -76,7 +76,9 @@ public static class ParameterParser
         }
 
         var factor = centimetres ? 10 : 1;
-        double? Mm(string key) => sizes.TryGetValue(key, out var size) ? CheckMax(size.Raw, size.Value * factor, centimetres) : null;
+        double? Mm(string key) => sizes.TryGetValue(key, out var size)
+            ? ParseSize(size.Raw, size.Value, centimetres, allowZero: key is "cutleft" or "cuttop") * factor
+            : null;
         var width = Mm("width");
         var height = Mm("height");
         var fullWidth = Mm("fullwidth");
@@ -114,28 +116,20 @@ public static class ParameterParser
     private const double MaxPageMm = 15000;
     private const double MaxEnlargeMm = 10;
 
-    // A plain number with decimal point or comma, above 0 (or 0 itself with allowZero); the limit is checked once the unit is known.
-    private static double ParseNumber(string raw, string? value, bool allowZero)
+    // A size in the ticket's unit with decimal point or comma; above 0 (or 0 itself with allowZero) and within the page limit.
+    // Returned as typed (not yet in millimetres). For mm the message is the one of 0.4.0.
+    private static double ParseSize(string raw, string? value, bool centimetres, bool allowZero)
     {
+        var max = centimetres ? MaxPageMm / 10 : MaxPageMm;
         var text = value?.Replace(',', '.');
         if (!double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n)
-            || !(n > 0 || (allowZero && n == 0)))
+            || !((n > 0 || (allowZero && n == 0)) && n <= max))
         {
             var lowest = allowZero ? "from 0" : "above 0";
-            throw new ParameterException($"Invalid value in '{raw}': expected a number {lowest}.");
+            var unit = centimetres ? "centimetres" : "millimetres";
+            throw new ParameterException($"Invalid value in '{raw}': expected a number of {unit} {lowest} and at most {max.ToString(CultureInfo.InvariantCulture)}.");
         }
         return n;
-    }
-
-    // The limit is in millimetres; the message names the unit the ticket used.
-    private static double CheckMax(string raw, double mm, bool centimetres)
-    {
-        if (mm > MaxPageMm)
-        {
-            var max = centimetres ? MaxPageMm / 10 : MaxPageMm;
-            throw new ParameterException($"Invalid value in '{raw}': expected at most {max.ToString(CultureInfo.InvariantCulture)} {(centimetres ? "centimetres" : "millimetres")}.");
-        }
-        return mm;
     }
 
     // True for cm.
