@@ -1085,7 +1085,12 @@ public sealed class PdfRewriterTests : IDisposable
 
         Assert.StartsWith("page object 3 0 R: its content stream 2 ", ex.Message);
         Assert.Empty(Directory.GetFiles(OutDir));
-        PdfRewriter.Write(pdf, Out(), None); // without scaling the file is written as before
+        // Without scaling the file is written as before: its objects copied byte for byte, the broken content stream too.
+        // That copy goes outside "out", so CI's qpdf check (which rightly warns about the broken stream) does not see it.
+        var copy = Path.Combine(_dir, "copy.pdf");
+        PdfRewriter.Write(pdf, copy, None);
+        AssertValidStructure(copy);
+        AssertRawSame(pdf, copy);
     }
 
     [Fact]
