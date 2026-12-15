@@ -123,6 +123,9 @@ Anti-goals (a failure even if it "works")
   step. Annotation rectangles (links, form fields, comments) are moved with it.
 - **The scaling is centred** on the middle of the measured box (my call, from "1 mm bigger on every side"): the
   enlarged page grows by the same amount on all four sides, and the ordered area stays in the middle.
+  The written PDF page then keeps its MediaBox corner where it was (usually `0 0`): boxes and drawing move together,
+  so it looks the same, but Illustrator opened a page whose corner moved to a negative, fractional place (e.g.
+  `-2.86 -2.84`) with a white line along the top (2026-12-15).
 - The two scalings (to the ordered size, then the enlargement) are combined into one transformation per page.
 - **Image files with EXIF orientation 5–8** (phone photos turned by a tag): the size check uses the shape as
   displayed, which is the shape that prints (my call). A photo displayed the other way round from the order is a
