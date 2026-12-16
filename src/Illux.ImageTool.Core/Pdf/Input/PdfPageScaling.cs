@@ -28,11 +28,19 @@ internal sealed class PdfPageScaling
 
     private static PageScalePlan PlanPage(PdfPageInfo page, PageSize order)
     {
-        if (order.Cut is null) return PageSizing.Plan(page.Geometry, order, page.Number);
+        if (order.Cut is null) return KeepMediaCorner(PageSizing.Plan(page.Geometry, order, page.Number), page.Media);
         var media = page.Media
                     ?? throw new UnsupportedImageException($"the PDF could not be read (page {page.Number} has no usable size)");
         return PageSizing.PlanCut(new PageGeometry(media, page.Geometry.Rotate, page.Geometry.UserUnit), order, page.Number);
     }
+
+    /// <summary>
+    /// The plan moved so the page's MediaBox corner stays where it was (0 0 on nearly every page). Boxes and drawing move
+    /// together, so the page looks the same as scaled about its middle, but Illustrator opens a page whose corner moved to
+    /// a negative, fractional place with a white line along the top. Without a usable MediaBox the plan stays as it is.
+    /// </summary>
+    private static PageScalePlan KeepMediaCorner(PageScalePlan plan, PageBox? media) =>
+        media is null ? plan : plan with { Tx = media.X0 * (1 - plan.Sx), Ty = media.Y0 * (1 - plan.Sy) };
 
     /// <summary>Per page number, the factors to the ordered size only: the ppi is judged there (spec 6.2).</summary>
     public IReadOnlyDictionary<int, (double Sx, double Sy)> OrderFactors =>
